@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
-use core_render::{CellSize, ColorMode, RenderConfig};
+use core_render::{CellSize, ColorMode, RenderConfig, TransitionType};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum CliColorMode {
@@ -116,6 +116,14 @@ struct Cli {
     #[arg(long, default_value = "shaders/ascii.wgsl")]
     shader: PathBuf,
 
+    /// Optional startup transition animation (e.g. ascii_cascade, matrix_rain, none, random)
+    #[arg(long, default_value = "none")]
+    transition: TransitionType,
+
+    /// Startup transition duration in milliseconds
+    #[arg(long, default_value_t = 1100)]
+    transition_ms: u32,
+
     /// Optional path to a monospace TTF/OTF font file
     #[arg(long)]
     font: Option<PathBuf>,
@@ -182,12 +190,21 @@ fn main() -> Result<()> {
         font_path: cli.font,
     };
 
+    let start_paused = cli.transition != TransitionType::None && cli.transition_ms > 0;
     log::info!("opening media '{}'", cli.input.display());
-    let media = media_decode::open_media(&cli.input, cli.fps)
+    let media = media_decode::open_media_with_pause(&cli.input, cli.fps, start_paused)
         .with_context(|| format!("failed to open media '{}'", cli.input.display()))?;
 
-    desktop_surface::run_wallpaper(media, render_config, cli.fps, cli.windowed, cli.layer.into())
-        .context("failed to run ASCII wallpaper surface")?;
+    desktop_surface::run_wallpaper(
+        media,
+        render_config,
+        cli.fps,
+        cli.windowed,
+        cli.layer.into(),
+        cli.transition,
+        cli.transition_ms,
+    )
+    .context("failed to run ASCII wallpaper surface")?;
 
     Ok(())
 }

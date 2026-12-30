@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use core_render::{AsciiRenderer, RenderConfig};
+use core_render::{AsciiRenderer, RenderConfig, TransitionType};
 use media_decode::MediaSource;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -12,7 +12,7 @@ use winit::window::{Window, WindowId};
 use crate::error::SurfaceError;
 use crate::gpu::{
     create_renderer_for_surface, create_wgpu_instance, init_gpu_for_surface, render_surface_frame,
-    trim_process_heap,
+    trim_process_heap, StartupTransition,
 };
 
 fn compute_initial_window_size(media: &MediaSource) -> LogicalSize<f64> {
@@ -43,6 +43,7 @@ struct WindowedState {
 struct WindowedApp {
     render_config: Option<RenderConfig>,
     media: MediaSource,
+    transition: StartupTransition,
     frame_interval: Duration,
     next_tick: Instant,
     state: Option<WindowedState>,
@@ -158,6 +159,7 @@ impl ApplicationHandler for WindowedApp {
                     &state.surface_config,
                     &mut state.renderer,
                     &mut self.media,
+                    &mut self.transition,
                     true,
                 ) {
                     log::warn!("Windowed frame render failed: {err}");
@@ -174,7 +176,14 @@ impl ApplicationHandler for WindowedApp {
         };
 
         let now = Instant::now();
-        if is_video {
+        if self.transition.is_active() {
+            let step = Duration::from_millis(16);
+            if now >= self.next_tick {
+                self.next_tick = now + step;
+                state.window.request_redraw();
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
+        } else if is_video {
             if now >= self.next_tick {
                 self.next_tick = now + self.frame_interval;
                 state.window.request_redraw();
@@ -194,13 +203,21 @@ pub fn run_windowed_preview(
     media: MediaSource,
     render_config: RenderConfig,
     fps: u32,
+    transition_type: TransitionType,
+    transition_ms: u32,
 ) -> Result<(), SurfaceError> {
     let event_loop = EventLoop::new().map_err(|err| SurfaceError::EventLoop(err.to_string()))?;
     let frame_interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
+    let is_static = !matches!(media, MediaSource::Video(_));
+    let transition = StartupTransition::new(transition_type, transition_ms, is_static);
+    if !transition.is_active() {
+        media.set_video_paused(false);
+    }
 
     let mut app = WindowedApp {
         render_config: Some(render_config),
         media,
+        transition,
         frame_interval,
         next_tick: Instant::now() + frame_interval,
         state: None,

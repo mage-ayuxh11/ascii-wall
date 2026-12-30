@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use core_render::{analyze_frames, render_headless_rgba, RgbaFrame, StylePreset};
-use image::{imageops::FilterType, RgbaImage};
+use core_render::{analyze_frames, render_headless_rgba, RgbaFrame, StylePreset, TransitionType};
+use image::{imageops::FilterType, DynamicImage, RgbaImage};
 use media_decode::image_decode::decode_image;
 
 use crate::error::LibraryError;
@@ -11,7 +11,7 @@ use crate::types::{
     ActiveWallpaperState, DetailPreset, LibraryItem, LibraryStore, MediaType,
     LIBRARY_SCHEMA_VERSION,
 };
-use crate::video_cli::sample_video_frames_cli;
+use crate::video_cli::{extract_frame_at, sample_video_frames_cli};
 
 const THUMB_W: u32 = 480;
 const THUMB_H: u32 = 270;
@@ -126,8 +126,19 @@ impl LibraryManager {
 
         let thumb_orig_path = self.data_dir.join("thumbs").join(format!("{id}_orig.png"));
         let thumb_ascii_path = self.data_dir.join("thumbs").join(format!("{id}_ascii.png"));
+        let poster_path = self.data_dir.join("thumbs").join(format!("{id}_poster.jpg"));
 
         save_original_thumbnail(thumb_source, &thumb_orig_path)?;
+
+        // Save full-aspect (up to 1920x1080 / 1080x1920) frame-0 poster for instant transition handoff.
+        let poster_frame = match media_type {
+            MediaType::Image => Some(thumb_source.clone()),
+            MediaType::Video => extract_frame_at(&canonical, 0.0).ok().or_else(|| Some(frames[0].clone())),
+        };
+        let thumb_poster_path = match poster_frame {
+            Some(ref frame) if save_poster_image(frame, &poster_path).is_ok() => Some(poster_path),
+            _ => None,
+        };
 
         let detail = DetailPreset::from_cell_size(auto_params.recommended_cell_size);
         let item = LibraryItem {
@@ -142,6 +153,9 @@ impl LibraryManager {
             manual_overrides: None,
             thumb_ascii_path: thumb_ascii_path.clone(),
             thumb_orig_path,
+            thumb_poster_path,
+            transition_type: TransitionType::AsciiCascade,
+            transition_duration_ms: 1100,
             added_at: Utc::now().to_rfc3339(),
         };
 
@@ -220,6 +234,47 @@ impl LibraryManager {
         Ok(out_path)
     }
 
+    /// Ensures a cached full-aspect frame-0 poster exists on disk for `id` (lazy backfill for
+    /// older v0.1.x library items) and returns its path.
+    pub fn ensure_poster(&mut self, id: &str) -> Result<PathBuf, LibraryError> {
+        let idx = self
+            .store
+            .items
+            .iter()
+            .position(|i| i.id == id)
+            .ok_or_else(|| LibraryError::ItemNotFound(id.to_string()))?;
+
+        if let Some(existing) = self.store.items[idx]
+            .thumb_poster_path
+            .as_ref()
+            .filter(|p| p.exists())
+        {
+            return Ok(existing.clone());
+        }
+
+        let item = &self.store.items[idx];
+        let poster_path = self
+            .data_dir
+            .join("thumbs")
+            .join(format!("{}_poster.jpg", item.id));
+        let frame = match item.media_type {
+            MediaType::Image => decode_image(&item.source_path)?,
+            MediaType::Video => extract_frame_at(&item.source_path, 0.0)?,
+        };
+        save_poster_image(&frame, &poster_path)?;
+        self.store.items[idx].thumb_poster_path = Some(poster_path.clone());
+        self.save()?;
+        Ok(poster_path)
+    }
+
+    /// Increments and persists `transition_nonce` so KDE Plasma reliably triggers Apply transitions.
+    pub fn bump_transition_nonce(&mut self) -> Result<u64, LibraryError> {
+        self.store.transition_nonce = self.store.transition_nonce.saturating_add(1).max(1);
+        let nonce = self.store.transition_nonce;
+        self.save()?;
+        Ok(nonce)
+    }
+
     /// Removes `id` and its cached thumbnails from the library.
     pub fn remove_item(&mut self, id: &str) -> Result<(), LibraryError> {
         let idx = self
@@ -231,6 +286,9 @@ impl LibraryManager {
         let removed = self.store.items.remove(idx);
         let _ = fs::remove_file(&removed.thumb_ascii_path);
         let _ = fs::remove_file(&removed.thumb_orig_path);
+        if let Some(poster) = &removed.thumb_poster_path {
+            let _ = fs::remove_file(poster);
+        }
         self.save()?;
         Ok(())
     }
@@ -244,6 +302,7 @@ impl LibraryManager {
     /// Persists active wallpaper state to `~/.local/state/ascii-wall/active.json`.
     pub fn save_active_state(&self, item: &LibraryItem) -> Result<PathBuf, LibraryError> {
         fs::create_dir_all(&self.state_dir)?;
+        let prev = self.load_active_state();
         let cfg = item.effective_render_config(self.shader_path.clone());
         let state = ActiveWallpaperState {
             item_id: item.id.clone(),
@@ -258,6 +317,13 @@ impl LibraryManager {
             scanlines: cfg.scanline_strength,
             charset: cfg.charset,
             gpu_backend: self.store.gpu_backend,
+            transition_type: item.transition_type,
+            transition_duration_ms: item.transition_duration_ms,
+            transition_poster_path: item.thumb_poster_path.clone(),
+            transition_nonce: self.store.transition_nonce,
+            prev_source_path: prev.as_ref().map(|p| p.source_path.clone()),
+            prev_poster_path: prev.as_ref().and_then(|p| p.transition_poster_path.clone()),
+            prev_color_mode: prev.as_ref().map(|p| p.style.color_mode()),
             applied_at: Utc::now().to_rfc3339(),
         };
         let path = self.active_json_path();
@@ -285,6 +351,28 @@ fn load_sample_frames(path: &Path, media_type: MediaType) -> Result<Vec<RgbaFram
         MediaType::Image => Ok(vec![decode_image(path)?]),
         MediaType::Video => sample_video_frames_cli(path),
     }
+}
+
+fn save_poster_image(src: &RgbaFrame, dest: &Path) -> Result<(), LibraryError> {
+    let img = RgbaImage::from_raw(src.width, src.height, src.data.clone())
+        .ok_or_else(|| LibraryError::Io(std::io::Error::other("invalid source RgbaFrame")))?;
+    let w = img.width().max(1) as f32;
+    let h = img.height().max(1) as f32;
+    let (bound_w, bound_h) = if h > w {
+        (1080.0_f32, 1920.0_f32)
+    } else {
+        (1920.0_f32, 1080.0_f32)
+    };
+    let scale = (bound_w / w).min(bound_h / h).min(1.0);
+    let dst_w = (w * scale).round().max(1.0) as u32;
+    let dst_h = (h * scale).round().max(1.0) as u32;
+    let resized = if dst_w == img.width() && dst_h == img.height() {
+        img
+    } else {
+        image::imageops::resize(&img, dst_w, dst_h, FilterType::Triangle)
+    };
+    DynamicImage::ImageRgba8(resized).to_rgb8().save(dest)?;
+    Ok(())
 }
 
 fn save_original_thumbnail(src: &RgbaFrame, dest: &Path) -> Result<(), LibraryError> {

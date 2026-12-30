@@ -56,6 +56,15 @@ impl StylePreset {
         }
     }
 
+    /// Underlying shader color mode for this preset.
+    pub fn color_mode(self) -> ColorMode {
+        match self {
+            Self::Truecolor => ColorMode::Truecolor,
+            Self::Matrix | Self::Mono => ColorMode::Matrix,
+            Self::Amber | Self::RetroCrt => ColorMode::Amber,
+        }
+    }
+
     /// Lowercase CLI slug (`--mode` / filenames).
     pub fn slug(self) -> &'static str {
         match self {

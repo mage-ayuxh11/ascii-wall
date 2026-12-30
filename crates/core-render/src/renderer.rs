@@ -7,7 +7,8 @@ use wgpu::util::DeviceExt;
 
 use crate::atlas::GlyphAtlas;
 use crate::error::RenderError;
-use crate::types::{AsciiUniforms, RenderConfig, RgbaFrame};
+use crate::headless::request_headless_adapter;
+use crate::types::{AsciiUniforms, ColorMode, RenderConfig, RgbaFrame, TransitionType};
 
 fn is_srgb_format(format: wgpu::TextureFormat) -> bool {
     matches!(
@@ -39,6 +40,9 @@ pub struct AsciiRenderer {
     media_size: (u32, u32),
     media_texture: wgpu::Texture,
     media_view: wgpu::TextureView,
+    prev_media_size: (u32, u32),
+    prev_media_texture: wgpu::Texture,
+    prev_media_view: wgpu::TextureView,
     atlas_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -88,27 +92,8 @@ impl AsciiRenderer {
         let (atlas_texture, atlas_view) = upload_atlas(&device, &queue, &atlas);
         drop(atlas_texture);
 
-        let (media_texture, media_view) =
-            create_media_texture(&device, initial_size.0, initial_size.1);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &media_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &[0, 0, 0, 255],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4),
-                rows_per_image: Some(1),
-            },
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-        );
+        let (media_texture, media_view) = create_dummy_media_texture(&device, &queue);
+        let (prev_media_texture, prev_media_view) = create_dummy_media_texture(&device, &queue);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ascii-tex-sampler"),
@@ -162,6 +147,16 @@ impl AsciiRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -178,6 +173,7 @@ impl AsciiRenderer {
             &media_view,
             &atlas_view,
             &sampler,
+            &prev_media_view,
         );
 
         let vs_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -226,6 +222,9 @@ impl AsciiRenderer {
             media_size: initial_size,
             media_texture,
             media_view,
+            prev_media_size: initial_size,
+            prev_media_texture,
+            prev_media_view,
             atlas_view,
             sampler,
             bind_group_layout,
@@ -243,24 +242,7 @@ impl AsciiRenderer {
     ///
     /// Recreates the GPU texture and bind group only when the frame dimensions change.
     pub fn update_media(&mut self, frame: &RgbaFrame) -> Result<(), RenderError> {
-        if frame.width == 0 || frame.height == 0 {
-            return Err(RenderError::InvalidFrame(
-                "frame dimensions must be non-zero".to_string(),
-            ));
-        }
-        let expected_len = (frame.width as usize)
-            .checked_mul(frame.height as usize)
-            .and_then(|px| px.checked_mul(4))
-            .ok_or_else(|| RenderError::InvalidFrame("frame byte size overflow".to_string()))?;
-        if frame.data.len() != expected_len {
-            return Err(RenderError::InvalidFrame(format!(
-                "expected {} bytes for {}x{} RGBA frame, got {}",
-                expected_len,
-                frame.width,
-                frame.height,
-                frame.data.len()
-            )));
-        }
+        validate_frame(frame)?;
 
         if (frame.width, frame.height) != self.media_size {
             let (texture, view) = create_media_texture(&self.device, frame.width, frame.height);
@@ -270,37 +252,131 @@ impl AsciiRenderer {
             self.uniforms.media_resolution = [frame.width as f32, frame.height as f32];
             self.queue
                 .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
-            self.bind_group = create_bind_group(
-                &self.device,
-                &self.bind_group_layout,
-                &self.uniform_buffer,
-                &self.media_view,
-                &self.atlas_view,
-                &self.sampler,
-            );
+            self.rebuild_bind_group();
         }
 
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.media_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &frame.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * frame.width),
-                rows_per_image: Some(frame.height),
-            },
-            wgpu::Extent3d {
-                width: frame.width,
-                height: frame.height,
-                depth_or_array_layers: 1,
-            },
-        );
-
+        upload_rgba_to_texture(&self.queue, &self.media_texture, frame);
         Ok(())
+    }
+
+    /// Uploads an outgoing RGBA frame to the transition `prev_tex` binding.
+    pub fn set_prev_media(&mut self, frame: &RgbaFrame) -> Result<(), RenderError> {
+        validate_frame(frame)?;
+
+        if (frame.width, frame.height) != self.prev_media_size {
+            let (texture, view) = create_media_texture(&self.device, frame.width, frame.height);
+            self.prev_media_texture = texture;
+            self.prev_media_view = view;
+            self.prev_media_size = (frame.width, frame.height);
+            self.uniforms.prev_media_resolution = [frame.width as f32, frame.height as f32];
+            self.queue
+                .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
+            self.rebuild_bind_group();
+        }
+
+        upload_rgba_to_texture(&self.queue, &self.prev_media_texture, frame);
+        Ok(())
+    }
+
+    /// Releases the outgoing transition texture back to a 1x1 black dummy texture.
+    pub fn clear_prev_media(&mut self) {
+        if self.prev_media_size != (1, 1) {
+            let (texture, view) = create_dummy_media_texture(&self.device, &self.queue);
+            self.prev_media_texture = texture;
+            self.prev_media_view = view;
+            self.prev_media_size = (1, 1);
+            self.uniforms.prev_media_resolution = [1.0, 1.0];
+            self.rebuild_bind_group();
+        } else {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.prev_media_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &[0, 0, 0, 255],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4),
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.uniforms.transition_type = TransitionType::None.as_u32();
+        self.uniforms.transition_progress = 1.0;
+        self.queue
+            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
+    }
+
+    /// Sets transition shader mode, progress (`0.0..=1.0`), and optional outgoing color mode.
+    pub fn set_transition(
+        &mut self,
+        transition: TransitionType,
+        progress: f32,
+        prev_color_mode: Option<ColorMode>,
+    ) {
+        self.uniforms.transition_type = transition.as_u32();
+        self.uniforms.transition_progress = progress.clamp(0.0, 1.0);
+        if let Some(mode) = prev_color_mode {
+            self.uniforms.prev_color_mode = mode.as_u32();
+        }
+        self.queue
+            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
+    }
+
+    /// Updates render configuration cleanly, rebuilding the glyph atlas only if charset or font changed.
+    pub fn update_config(&mut self, config: RenderConfig) -> Result<(), RenderError> {
+        let atlas_changed =
+            self.config.charset != config.charset || self.config.font_path != config.font_path;
+        self.config = config;
+
+        if atlas_changed {
+            let atlas = GlyphAtlas::from_config(&self.config)?;
+            self.glyph_count = atlas.glyph_count;
+            let (atlas_texture, atlas_view) = upload_atlas(&self.device, &self.queue, &atlas);
+            drop(atlas_texture);
+            self.atlas_view = atlas_view;
+            self.rebuild_bind_group();
+        }
+
+        let prev_res = self.uniforms.prev_media_resolution;
+        let t_type = self.uniforms.transition_type;
+        let t_prog = self.uniforms.transition_progress;
+        let prev_mode = self.uniforms.prev_color_mode;
+        self.uniforms = AsciiUniforms::from_config(
+            self.width,
+            self.height,
+            self.media_size.0,
+            self.media_size.1,
+            self.glyph_count,
+            is_srgb_format(self.target_format),
+            &self.config,
+        );
+        self.uniforms.prev_media_resolution = prev_res;
+        self.uniforms.transition_type = t_type;
+        self.uniforms.transition_progress = t_prog;
+        self.uniforms.prev_color_mode = prev_mode;
+        self.queue
+            .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
+        Ok(())
+    }
+
+    fn rebuild_bind_group(&mut self) {
+        self.bind_group = create_bind_group(
+            &self.device,
+            &self.bind_group_layout,
+            &self.uniform_buffer,
+            &self.media_view,
+            &self.atlas_view,
+            &self.sampler,
+            &self.prev_media_view,
+        );
     }
 
     /// Updates output resolution in the GPU uniform buffer.
@@ -312,6 +388,10 @@ impl AsciiRenderer {
         }
         self.width = width;
         self.height = height;
+        let prev_res = self.uniforms.prev_media_resolution;
+        let t_type = self.uniforms.transition_type;
+        let t_prog = self.uniforms.transition_progress;
+        let prev_mode = self.uniforms.prev_color_mode;
         self.uniforms = AsciiUniforms::from_config(
             self.width,
             self.height,
@@ -321,6 +401,10 @@ impl AsciiRenderer {
             is_srgb_format(self.target_format),
             &self.config,
         );
+        self.uniforms.prev_media_resolution = prev_res;
+        self.uniforms.transition_type = t_type;
+        self.uniforms.transition_progress = t_prog;
+        self.uniforms.prev_color_mode = prev_mode;
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
     }
@@ -404,6 +488,254 @@ impl AsciiRenderer {
     }
 }
 
+/// Reusable persistent offscreen GPU preview renderer (one `wgpu::Device` & `AsciiRenderer`).
+///
+/// Used by Studio Inspector to play live shader transitions at preview resolution (~480x270)
+/// without allocating new GPU devices per transition.
+pub struct TransitionPreviewRenderer {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    renderer: AsciiRenderer,
+    width: u32,
+    height: u32,
+    target_texture: wgpu::Texture,
+    target_view: wgpu::TextureView,
+    staging_buffer: wgpu::Buffer,
+    unpadded_bytes_per_row: u32,
+    padded_bytes_per_row: u32,
+}
+
+impl TransitionPreviewRenderer {
+    /// Creates a persistent offscreen preview renderer at the given output dimensions.
+    pub fn new(width: u32, height: u32, config: RenderConfig) -> Result<Self, RenderError> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let adapter = request_headless_adapter()?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("studio-preview-device"),
+                ..Default::default()
+            }))?;
+        let device = Arc::new(device);
+        let queue = Arc::new(queue);
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let renderer = AsciiRenderer::new(
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+            width,
+            height,
+            config,
+        )?;
+
+        let target_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("studio-preview-target"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let target_view = target_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let unpadded_bytes_per_row = width
+            .checked_mul(4)
+            .ok_or_else(|| RenderError::InvalidFrame("preview row stride overflow".to_string()))?;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(align) * align;
+        let buffer_size = (padded_bytes_per_row as u64) * (height as u64);
+        let staging_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("studio-preview-staging"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        Ok(Self {
+            device,
+            queue,
+            renderer,
+            width,
+            height,
+            target_texture,
+            target_view,
+            staging_buffer,
+            unpadded_bytes_per_row,
+            padded_bytes_per_row,
+        })
+    }
+
+    /// Uploads outgoing/incoming frames and render config before stepping `render_frame`.
+    pub fn prepare(
+        &mut self,
+        prev_frame: Option<&RgbaFrame>,
+        prev_color_mode: Option<ColorMode>,
+        next_frame: &RgbaFrame,
+        config: RenderConfig,
+        transition: TransitionType,
+        progress: f32,
+    ) -> Result<(), RenderError> {
+        self.renderer.update_config(config)?;
+        self.renderer.update_media(next_frame)?;
+        if let Some(prev) = prev_frame {
+            self.renderer.set_prev_media(prev)?;
+        } else {
+            self.renderer.clear_prev_media();
+        }
+        self.renderer
+            .set_transition(transition, progress, prev_color_mode);
+        Ok(())
+    }
+
+    /// Updates transition progress and returns the rendered RGBA8 preview frame.
+    pub fn render_frame(
+        &mut self,
+        transition: TransitionType,
+        progress: f32,
+    ) -> Result<RgbaFrame, RenderError> {
+        self.renderer.set_transition(transition, progress, None);
+        self.renderer.render(&self.target_view)?;
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("studio-preview-copy"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.target_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.staging_buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.padded_bytes_per_row),
+                    rows_per_image: Some(self.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = self.staging_buffer.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv().map_err(|e| {
+            RenderError::Surface(format!("preview staging map failed: {e}"))
+        })??;
+
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|e| RenderError::Surface(format!("preview mapped range failed: {e}")))?;
+        let mut pixels =
+            Vec::with_capacity((self.unpadded_bytes_per_row as usize) * (self.height as usize));
+        for row in 0..self.height as usize {
+            let start = row * (self.padded_bytes_per_row as usize);
+            let end = start + (self.unpadded_bytes_per_row as usize);
+            pixels.extend_from_slice(&mapped[start..end]);
+        }
+        drop(mapped);
+        self.staging_buffer.unmap();
+
+        RgbaFrame::new(self.width, self.height, pixels)
+            .map_err(|e| RenderError::InvalidFrame(e.to_string()))
+    }
+
+    /// Drops the outgoing frame texture back to 1x1 once the transition reaches `1.0`.
+    pub fn finish_transition(&mut self) {
+        self.renderer.clear_prev_media();
+    }
+}
+
+fn validate_frame(frame: &RgbaFrame) -> Result<(), RenderError> {
+    if frame.width == 0 || frame.height == 0 {
+        return Err(RenderError::InvalidFrame(
+            "frame dimensions must be non-zero".to_string(),
+        ));
+    }
+    let expected_len = (frame.width as usize)
+        .checked_mul(frame.height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| RenderError::InvalidFrame("frame byte size overflow".to_string()))?;
+    if frame.data.len() != expected_len {
+        return Err(RenderError::InvalidFrame(format!(
+            "expected {} bytes for {}x{} RGBA frame, got {}",
+            expected_len,
+            frame.width,
+            frame.height,
+            frame.data.len()
+        )));
+    }
+    Ok(())
+}
+
+fn upload_rgba_to_texture(queue: &wgpu::Queue, texture: &wgpu::Texture, frame: &RgbaFrame) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &frame.data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * frame.width),
+            rows_per_image: Some(frame.height),
+        },
+        wgpu::Extent3d {
+            width: frame.width,
+            height: frame.height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn create_dummy_media_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let (texture, view) = create_media_texture(device, 1, 1);
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &[0, 0, 0, 255],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    (texture, view)
+}
+
 fn upload_atlas(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -475,6 +807,7 @@ fn create_bind_group(
     media_view: &wgpu::TextureView,
     atlas_view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    prev_media_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ascii-bind-group"),
@@ -495,6 +828,10 @@ fn create_bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(prev_media_view),
             },
         ],
     })

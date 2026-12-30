@@ -2,7 +2,7 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Duration;
 
-use core_render::{AsciiRenderer, RenderConfig};
+use core_render::{AsciiRenderer, RenderConfig, TransitionType};
 use media_decode::MediaSource;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
@@ -37,7 +37,7 @@ use wayland_client::{
 use crate::error::SurfaceError;
 use crate::gpu::{
     create_renderer_for_surface, create_wgpu_instance, init_gpu_for_surface, render_surface_frame,
-    trim_process_heap,
+    trim_process_heap, StartupTransition,
 };
 
 struct WaylandApp {
@@ -53,6 +53,7 @@ struct WaylandApp {
     surface_config: wgpu::SurfaceConfiguration,
     renderer: AsciiRenderer,
     media: MediaSource,
+    transition: StartupTransition,
 }
 
 impl WaylandApp {
@@ -67,6 +68,7 @@ impl WaylandApp {
             &self.surface_config,
             &mut self.renderer,
             &mut self.media,
+            &mut self.transition,
             force_redraw,
         ) {
             log::warn!("Wayland frame render failed: {err}");
@@ -200,6 +202,8 @@ pub fn run_wayland_wallpaper(
     render_config: RenderConfig,
     fps: u32,
     wallpaper_layer: crate::WallpaperLayer,
+    transition_type: TransitionType,
+    transition_ms: u32,
 ) -> Result<(), SurfaceError> {
     let conn =
         Connection::connect_to_env().map_err(|err| SurfaceError::WaylandConnect(err.to_string()))?;
@@ -260,21 +264,29 @@ pub fn run_wayland_wallpaper(
 
     let mut media = media;
     let is_video = matches!(media, MediaSource::Video(_));
+    let transition = StartupTransition::new(transition_type, transition_ms, !is_video);
+    if !transition.is_active() {
+        media.set_video_paused(false);
+    }
     let (device, queue, surface_config) = init_gpu_for_surface(&instance, &surface, 1920, 1080)?;
     drop(instance);
-    let renderer = create_renderer_for_surface(
+    let mut renderer = create_renderer_for_surface(
         device.clone(),
         queue.clone(),
         &surface_config,
         render_config,
         &mut media,
     )?;
+    if transition.is_active() {
+        renderer.set_transition(transition_type.resolve_random(1), 0.0, None);
+    }
     trim_process_heap();
-    let tick_interval = if is_video {
+    let base_interval = if is_video {
         Duration::from_secs_f64(1.0 / fps.max(1) as f64)
     } else {
         Duration::from_millis(250)
     };
+    let transition_interval = Duration::from_millis(16);
 
     let mut app = WaylandApp {
         registry_state: RegistryState::new(&globals),
@@ -289,6 +301,7 @@ pub fn run_wayland_wallpaper(
         surface_config,
         renderer,
         media,
+        transition,
     };
 
     let mut event_loop: EventLoop<WaylandApp> =
@@ -300,11 +313,16 @@ pub fn run_wayland_wallpaper(
         .map_err(|err| SurfaceError::WaylandDispatch(err.to_string()))?;
 
     loop_handle
-        .insert_source(Timer::from_duration(tick_interval), move |_, _, state| {
+        .insert_source(Timer::from_duration(transition_interval), move |_, _, state| {
             if state.configured {
                 state.redraw(false);
             }
-            TimeoutAction::ToDuration(tick_interval)
+            let next = if state.transition.is_active() {
+                transition_interval
+            } else {
+                base_interval
+            };
+            TimeoutAction::ToDuration(next)
         })
         .map_err(|err| SurfaceError::WaylandDispatch(err.to_string()))?;
 

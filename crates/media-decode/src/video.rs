@@ -9,7 +9,15 @@ use crossbeam_channel::Receiver;
 pub struct VideoStream {
     pub receiver: Receiver<RgbaFrame>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+}
+
+impl VideoStream {
+    /// Pauses or resumes frame emission after the initial frame-0 emission.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
 }
 
 impl Drop for VideoStream {
@@ -26,6 +34,15 @@ impl Drop for VideoStream {
 impl VideoStream {
     /// Returns [`MediaError::VideoSupportDisabled`] when built without the `ffmpeg` feature.
     pub fn open(_path: &std::path::Path, _target_fps: u32) -> Result<Self, crate::error::MediaError> {
+        Err(crate::error::MediaError::VideoSupportDisabled)
+    }
+
+    /// Returns [`MediaError::VideoSupportDisabled`] when built without the `ffmpeg` feature.
+    pub fn open_with_pause(
+        _path: &std::path::Path,
+        _target_fps: u32,
+        _start_paused: bool,
+    ) -> Result<Self, crate::error::MediaError> {
         Err(crate::error::MediaError::VideoSupportDisabled)
     }
 }
@@ -223,6 +240,15 @@ mod imp {
     impl VideoStream {
         /// Opens a video file and spawns a background looping decoder thread synced to `target_fps`.
         pub fn open(path: &Path, target_fps: u32) -> Result<Self, MediaError> {
+            Self::open_with_pause(path, target_fps, false)
+        }
+
+        /// Opens a video file, optionally pausing after emitting frame 0 until `set_paused(false)`.
+        pub fn open_with_pause(
+            path: &Path,
+            target_fps: u32,
+            start_paused: bool,
+        ) -> Result<Self, MediaError> {
             let _ = std::fs::metadata(path)?;
             init_ffmpeg()?;
 
@@ -238,7 +264,9 @@ mod imp {
 
             let (sender, receiver) = bounded::<RgbaFrame>(2);
             let stop = Arc::new(AtomicBool::new(false));
+            let paused = Arc::new(AtomicBool::new(start_paused));
             let stop_worker = Arc::clone(&stop);
+            let paused_worker = Arc::clone(&paused);
             let path_owned = path.to_path_buf();
 
             let worker = thread::Builder::new()
@@ -253,12 +281,14 @@ mod imp {
                         target_fps,
                         sender,
                         stop_worker,
+                        paused_worker,
                     );
                 })?;
 
             Ok(Self {
                 receiver,
                 stop,
+                paused,
                 worker: Some(worker),
             })
         }
@@ -274,6 +304,7 @@ mod imp {
         target_fps: u32,
         sender: Sender<RgbaFrame>,
         stop: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
     ) {
         let frame_interval = Duration::from_secs_f64(1.0 / target_fps.max(1) as f64);
         let mut next_frame_time = Instant::now();
@@ -325,6 +356,7 @@ mod imp {
                             &mut next_frame_time,
                             &sender,
                             &stop,
+                            &paused,
                             &mut decoded_in_pass,
                             &mut emitted_any_frame,
                         );
@@ -351,6 +383,7 @@ mod imp {
                     &mut next_frame_time,
                     &sender,
                     &stop,
+                    &paused,
                     &mut decoded_in_pass,
                     &mut emitted_any_frame,
                 ) {
@@ -432,6 +465,7 @@ mod imp {
         next_frame_time: &mut Instant,
         sender: &Sender<RgbaFrame>,
         stop: &Arc<AtomicBool>,
+        paused: &Arc<AtomicBool>,
         decoded_in_pass: &mut bool,
         emitted_any_frame: &mut bool,
     ) -> bool {
@@ -534,11 +568,22 @@ mod imp {
                 }
             };
 
+            let was_first_frame = !*emitted_any_frame;
             *decoded_in_pass = true;
             *emitted_any_frame = true;
 
             if !pace_and_send(frame, frame_interval, next_frame_time, sender, stop) {
                 return false;
+            }
+
+            if was_first_frame {
+                while paused.load(Ordering::Acquire) {
+                    if stop.load(Ordering::Acquire) {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                    *next_frame_time = Instant::now() + frame_interval;
+                }
             }
         }
     }

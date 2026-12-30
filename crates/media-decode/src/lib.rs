@@ -28,10 +28,26 @@ impl MediaSource {
             None
         }
     }
+
+    /// Pauses or resumes video playback after frame 0 (no-op for static images).
+    pub fn set_video_paused(&self, paused: bool) {
+        if let Self::Video(stream) = self {
+            stream.set_paused(paused);
+        }
+    }
 }
 
 /// Opens an image or looping video from `path`, pacing video playback to `target_fps`.
 pub fn open_media(path: &Path, target_fps: u32) -> Result<MediaSource, MediaError> {
+    open_media_with_pause(path, target_fps, false)
+}
+
+/// Opens an image or looping video from `path`, optionally holding videos paused on frame 0.
+pub fn open_media_with_pause(
+    path: &Path,
+    target_fps: u32,
+    start_paused: bool,
+) -> Result<MediaSource, MediaError> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -46,7 +62,7 @@ pub fn open_media(path: &Path, target_fps: u32) -> Result<MediaSource, MediaErro
             if cfg!(not(feature = "ffmpeg")) {
                 return Err(MediaError::VideoSupportDisabled);
             }
-            VideoStream::open(path, target_fps).map(MediaSource::Video)
+            VideoStream::open_with_pause(path, target_fps, start_paused).map(MediaSource::Video)
         }
         _ => Err(MediaError::UnsupportedFormat {
             path: path.to_path_buf(),

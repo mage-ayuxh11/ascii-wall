@@ -46,5 +46,21 @@
       <label>Brightness ramp characters</label>
       <default> .',:;clodxkO0KXN%@</default>
     </entry>
+    <entry name="TransitionType" type="String">
+      <label>Wallpaper apply transition mode</label>
+      <default>ascii_cascade</default>
+    </entry>
+    <entry name="TransitionDurationMs" type="Int">
+      <label>Wallpaper transition duration in milliseconds</label>
+      <default>1100</default>
+    </entry>
+    <entry name="TransitionPosterPath" type="String">
+      <label>Cached frame-0 poster path for instant video cascade</label>
+      <default></default>
+    </entry>
+    <entry name="TransitionNonce" type="Int">
+      <label>Monotonic counter incremented on every Studio Apply</label>
+      <default>0</default>
+    </entry>
   </group>
 </kcfg>

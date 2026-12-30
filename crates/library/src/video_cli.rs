@@ -46,7 +46,7 @@ fn probe_duration_secs(path: &Path) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|d| d.is_finite() && *d > 0.0)
 }
 
-fn extract_frame_at(path: &Path, timestamp_secs: f64) -> Result<RgbaFrame, LibraryError> {
+pub fn extract_frame_at(path: &Path, timestamp_secs: f64) -> Result<RgbaFrame, LibraryError> {
     let ts_str = format!("{timestamp_secs:.3}");
     let out = Command::new("ffmpeg")
         .args([

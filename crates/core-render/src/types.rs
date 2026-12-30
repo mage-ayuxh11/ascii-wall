@@ -148,6 +148,157 @@ impl ColorMode {
     }
 }
 
+/// Available GPU-accelerated wallpaper transition effects.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionType {
+    None = 0,
+    #[default]
+    AsciiCascade = 1,
+    MatrixRain = 2,
+    GlyphDecode = 3,
+    RadialShockwave = 4,
+    CrtSweep = 5,
+    LuminanceBloom = 6,
+    OrderedDither = 7,
+    DiagonalCurtain = 8,
+    Typewriter = 9,
+    AsciiBlinds = 10,
+    GlitchSlice = 11,
+    Random = 12,
+}
+
+impl TransitionType {
+    /// Ordered list of selectable transition modes for UI dropdowns/pills.
+    pub const ALL: &'static [Self] = &[
+        Self::AsciiCascade,
+        Self::MatrixRain,
+        Self::GlyphDecode,
+        Self::RadialShockwave,
+        Self::CrtSweep,
+        Self::LuminanceBloom,
+        Self::OrderedDither,
+        Self::DiagonalCurtain,
+        Self::Typewriter,
+        Self::AsciiBlinds,
+        Self::GlitchSlice,
+        Self::Random,
+        Self::None,
+    ];
+
+    /// Numeric shader ID (`0..=11`; `Random` maps to `AsciiCascade` unless resolved first).
+    pub const fn as_u32(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::AsciiCascade | Self::Random => 1,
+            Self::MatrixRain => 2,
+            Self::GlyphDecode => 3,
+            Self::RadialShockwave => 4,
+            Self::CrtSweep => 5,
+            Self::LuminanceBloom => 6,
+            Self::OrderedDither => 7,
+            Self::DiagonalCurtain => 8,
+            Self::Typewriter => 9,
+            Self::AsciiBlinds => 10,
+            Self::GlitchSlice => 11,
+        }
+    }
+
+    /// Canonical snake_case identifier used in CLI, JSON, and KDE Plasma config.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AsciiCascade => "ascii_cascade",
+            Self::MatrixRain => "matrix_rain",
+            Self::GlyphDecode => "glyph_decode",
+            Self::RadialShockwave => "radial_shockwave",
+            Self::CrtSweep => "crt_sweep",
+            Self::LuminanceBloom => "luminance_bloom",
+            Self::OrderedDither => "ordered_dither",
+            Self::DiagonalCurtain => "diagonal_curtain",
+            Self::Typewriter => "typewriter",
+            Self::AsciiBlinds => "ascii_blinds",
+            Self::GlitchSlice => "glitch_slice",
+            Self::Random => "random",
+        }
+    }
+
+    /// Human-readable display label for Studio and Plasma settings UI.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::AsciiCascade => "ASCII Cascade",
+            Self::MatrixRain => "Matrix Rain",
+            Self::GlyphDecode => "Glyph Decode",
+            Self::RadialShockwave => "Radial Shockwave",
+            Self::CrtSweep => "CRT Sweep",
+            Self::LuminanceBloom => "Luminance Bloom",
+            Self::OrderedDither => "Ordered Dither",
+            Self::DiagonalCurtain => "Diagonal Curtain",
+            Self::Typewriter => "Typewriter",
+            Self::AsciiBlinds => "ASCII Blinds",
+            Self::GlitchSlice => "Glitch Slice",
+            Self::Random => "Random",
+        }
+    }
+
+    /// Resolves `Random` deterministically into one of the 11 animated shader modes (`1..=11`).
+    pub fn resolve_random(self, seed: u64) -> Self {
+        if self != Self::Random {
+            return self;
+        }
+        const ANIMATED: [TransitionType; 11] = [
+            TransitionType::AsciiCascade,
+            TransitionType::MatrixRain,
+            TransitionType::GlyphDecode,
+            TransitionType::RadialShockwave,
+            TransitionType::CrtSweep,
+            TransitionType::LuminanceBloom,
+            TransitionType::OrderedDither,
+            TransitionType::DiagonalCurtain,
+            TransitionType::Typewriter,
+            TransitionType::AsciiBlinds,
+            TransitionType::GlitchSlice,
+        ];
+        // SplitMix64-style mix so sequential nonces distribute well.
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        ANIMATED[(z as usize) % ANIMATED.len()]
+    }
+}
+
+impl fmt::Display for TransitionType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.slug())
+    }
+}
+
+impl FromStr for TransitionType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let norm = s.trim().to_ascii_lowercase().replace('-', "_");
+        match norm.as_str() {
+            "none" | "off" | "0" => Ok(Self::None),
+            "ascii_cascade" | "cascade" | "1" => Ok(Self::AsciiCascade),
+            "matrix_rain" | "matrix" | "2" => Ok(Self::MatrixRain),
+            "glyph_decode" | "decode" | "3" => Ok(Self::GlyphDecode),
+            "radial_shockwave" | "shockwave" | "4" => Ok(Self::RadialShockwave),
+            "crt_sweep" | "crt" | "5" => Ok(Self::CrtSweep),
+            "luminance_bloom" | "bloom" | "6" => Ok(Self::LuminanceBloom),
+            "ordered_dither" | "dither" | "7" => Ok(Self::OrderedDither),
+            "diagonal_curtain" | "curtain" | "8" => Ok(Self::DiagonalCurtain),
+            "typewriter" | "9" => Ok(Self::Typewriter),
+            "ascii_blinds" | "blinds" | "10" => Ok(Self::AsciiBlinds),
+            "glitch_slice" | "glitch" | "11" => Ok(Self::GlitchSlice),
+            "random" | "12" => Ok(Self::Random),
+            other => Err(format!("invalid transition '{other}'")),
+        }
+    }
+}
+
 impl FromStr for ColorMode {
     type Err = String;
 
@@ -237,7 +388,11 @@ pub struct AsciiUniforms {
     pub bg_color: [f32; 4],
     pub bg_blend: f32,
     pub target_is_srgb: u32,
-    pub _pad: [f32; 2],
+    pub prev_media_resolution: [f32; 2],
+    pub transition_type: u32,
+    pub transition_progress: f32,
+    pub prev_color_mode: u32,
+    pub _pad: f32,
 }
 
 impl AsciiUniforms {
@@ -268,7 +423,11 @@ impl AsciiUniforms {
             bg_color: encode_color_for_target(config.effective_bg(), target_is_srgb),
             bg_blend: config.effective_bg_blend(),
             target_is_srgb: u32::from(target_is_srgb),
-            _pad: [0.0; 2],
+            prev_media_resolution: [1.0, 1.0],
+            transition_type: 0,
+            transition_progress: 1.0,
+            prev_color_mode: config.color_mode.as_u32(),
+            _pad: 0.0,
         }
     }
 }

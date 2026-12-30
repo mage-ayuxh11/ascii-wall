@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use core_render::{CellSize, StylePreset};
+use core_render::{
+    CellSize, ColorMode, RgbaFrame, StylePreset, TransitionPreviewRenderer, TransitionType,
+};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use library::{DetailPreset, GpuBackend, LibraryItem, LibraryManager, ManualOverrides, MediaType};
 
@@ -39,6 +42,21 @@ struct CachedTexture {
     handle: egui::TextureHandle,
 }
 
+struct PreviewPlayback {
+    target_id: String,
+    transition: TransitionType,
+    duration_ms: u32,
+    started_at: Instant,
+    last_frame_ms: i64,
+    tex: egui::TextureHandle,
+}
+
+struct ToastState {
+    message: String,
+    is_error: bool,
+    created_at: Instant,
+}
+
 pub struct StudioApp {
     library: LibraryManager,
     selected_id: Option<String>,
@@ -50,6 +68,12 @@ pub struct StudioApp {
     textures: HashMap<PathBuf, CachedTexture>,
     logo_tex: Option<egui::TextureHandle>,
     thumb_epoch: u64,
+    preview_renderer: Option<TransitionPreviewRenderer>,
+    preview_playback: Option<PreviewPlayback>,
+    last_selected_source: Option<(PathBuf, ColorMode)>,
+    apply_pulse_started: Option<Instant>,
+    toast: Option<ToastState>,
+    random_seed: u64,
 }
 
 impl StudioApp {
@@ -62,6 +86,14 @@ impl StudioApp {
         let selected_id = active_id
             .clone()
             .or_else(|| library.store.items.first().map(|i| i.id.clone()));
+        let last_selected_source = selected_id.as_ref().and_then(|id| {
+            library
+                .store
+                .items
+                .iter()
+                .find(|i| &i.id == id)
+                .map(|i| (i.thumb_orig_path.clone(), i.style.color_mode()))
+        });
 
         Ok(Self {
             library,
@@ -74,11 +106,140 @@ impl StudioApp {
             textures: HashMap::new(),
             logo_tex,
             thumb_epoch: 1,
+            preview_renderer: None,
+            preview_playback: None,
+            last_selected_source,
+            apply_pulse_started: None,
+            toast: None,
+            random_seed: 1,
         })
     }
 
     fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.status_message = Some((msg.into(), is_error));
+        let text = msg.into();
+        self.status_message = Some((text.clone(), is_error));
+        self.toast = Some(ToastState {
+            message: text,
+            is_error,
+            created_at: Instant::now(),
+        });
+    }
+
+    fn start_preview_transition(
+        &mut self,
+        ctx: &egui::Context,
+        prev_src: Option<(PathBuf, ColorMode)>,
+        item: &LibraryItem,
+    ) {
+        if self.show_original_preview {
+            return;
+        }
+        self.random_seed = self.random_seed.wrapping_add(1);
+        let resolved = item.transition_type.resolve_random(self.random_seed);
+        if resolved == TransitionType::None || item.transition_duration_ms == 0 {
+            self.preview_playback = None;
+            return;
+        }
+
+        let cfg = item.effective_render_config(self.library.shader_path().to_path_buf());
+        if self.preview_renderer.is_none() {
+            match TransitionPreviewRenderer::new(480, 270, cfg.clone()) {
+                Ok(r) => self.preview_renderer = Some(r),
+                Err(err) => {
+                    log::warn!("offscreen preview renderer unavailable: {err}");
+                    return;
+                }
+            }
+        }
+        let Some(renderer) = self.preview_renderer.as_mut() else {
+            return;
+        };
+
+        let next_frame = load_rgba_or_obsidian(&item.thumb_orig_path);
+        let (prev_frame, prev_mode) = match prev_src {
+            Some((path, mode)) => (Some(load_rgba_or_obsidian(&path)), Some(mode)),
+            None => (None, Some(item.style.color_mode())),
+        };
+
+        if let Err(err) = renderer.prepare(
+            prev_frame.as_ref(),
+            prev_mode,
+            &next_frame,
+            cfg,
+            resolved,
+            0.0,
+        ) {
+            log::warn!("preview transition prepare failed: {err}");
+            return;
+        }
+
+        let Ok(first_frame) = renderer.render_frame(resolved, 0.0) else {
+            return;
+        };
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+            [first_frame.width as usize, first_frame.height as usize],
+            first_frame.data.as_slice(),
+        );
+        let tex = match self.preview_playback.take() {
+            Some(mut old) => {
+                old.tex.set(color_img, egui::TextureOptions::LINEAR);
+                old.tex
+            }
+            None => ctx.load_texture(
+                "inspector_live_preview",
+                color_img,
+                egui::TextureOptions::LINEAR,
+            ),
+        };
+
+        self.preview_playback = Some(PreviewPlayback {
+            target_id: item.id.clone(),
+            transition: resolved,
+            duration_ms: item.transition_duration_ms,
+            started_at: Instant::now(),
+            last_frame_ms: 0,
+            tex,
+        });
+        ctx.request_repaint();
+    }
+
+    fn step_preview_transition(&mut self, ctx: &egui::Context) {
+        let Some(pb) = self.preview_playback.as_mut() else {
+            return;
+        };
+        if self.selected_id.as_deref() != Some(pb.target_id.as_str()) {
+            if let Some(r) = self.preview_renderer.as_mut() {
+                r.finish_transition();
+            }
+            self.preview_playback = None;
+            return;
+        }
+
+        let elapsed_ms = pb.started_at.elapsed().as_millis() as i64;
+        let dur_ms = pb.duration_ms.max(1) as f32;
+        let raw = (elapsed_ms as f32 / dur_ms).clamp(0.0, 1.0);
+
+        if elapsed_ms - pb.last_frame_ms >= 8 || raw >= 1.0 {
+            if let Some(renderer) = self.preview_renderer.as_mut() {
+                if let Ok(frame) = renderer.render_frame(pb.transition, raw) {
+                    let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                        [frame.width as usize, frame.height as usize],
+                        frame.data.as_slice(),
+                    );
+                    pb.tex.set(color_img, egui::TextureOptions::LINEAR);
+                    pb.last_frame_ms = elapsed_ms;
+                }
+            }
+        }
+
+        if raw >= 1.0 {
+            if let Some(renderer) = self.preview_renderer.as_mut() {
+                renderer.finish_transition();
+            }
+            self.preview_playback = None;
+        } else {
+            ctx.request_repaint();
+        }
     }
 
     fn import_files(&mut self, paths: Vec<PathBuf>) {
@@ -208,16 +369,12 @@ impl StudioApp {
                 ui.horizontal_centered(|ui| {
                     let full_rect = ui.max_rect();
 
-                    // Left zone: 24x24 app logo + "ASCII Wall" + subtle "Studio" pill.
+                    // Left zone: 28x28 animated glyph-matrix badge + "ASCII Wall" + subtle "Studio" pill.
                     let mut left_end_x = full_rect.left();
+                    let top_ctx = ui.ctx().clone();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(logo) = &self.logo_tex {
-                            ui.add(
-                                egui::Image::new((logo.id(), egui::vec2(24.0, 24.0)))
-                                    .corner_radius(CornerRadius::same(6)),
-                            );
-                        }
+                        self.draw_header_badge(ui, &top_ctx);
                         ui.label(
                             RichText::new("ASCII Wall")
                                 .strong()
@@ -372,6 +529,8 @@ impl StudioApp {
         };
 
         let mut needs_thumb_refresh = false;
+        let mut metadata_changed = false;
+        let mut trigger_replay = false;
         let mut gpu_backend_changed = false;
         let mut request_apply = false;
         let mut request_export = false;
@@ -432,7 +591,7 @@ impl StudioApp {
 
                         ui.add_space(10.0);
 
-                        // Hero 16:9 Preview with floating Original/ASCII toggle pill.
+                        // Hero 16:9 Preview with live transition playback + floating Replay / ASCII pills.
                         let preview_w = ui.available_width();
                         let preview_h = (preview_w * 9.0 / 16.0).round();
                         let preview_path = if self.show_original_preview {
@@ -450,7 +609,15 @@ impl StudioApp {
                             CornerRadius::same(10),
                             BG_TRACK,
                         );
-                        if let Some(tex_id) = self.texture_for_path(&ctx, &preview_path) {
+                        let live_tex_id = if !self.show_original_preview {
+                            self.preview_playback
+                                .as_ref()
+                                .filter(|pb| pb.target_id == item.id)
+                                .map(|pb| pb.tex.id())
+                        } else {
+                            None
+                        };
+                        if let Some(tex_id) = live_tex_id.or_else(|| self.texture_for_path(&ctx, &preview_path)) {
                             let mut preview_ui =
                                 ui.new_child(egui::UiBuilder::new().max_rect(preview_rect));
                             preview_ui.add(
@@ -464,6 +631,34 @@ impl StudioApp {
                             Stroke::new(1.0, BORDER_SUBTLE),
                             egui::StrokeKind::Inside,
                         );
+
+                        // Floating bottom-left Replay transition pill (when not showing Original).
+                        if !self.show_original_preview && item.transition_type != TransitionType::None {
+                            let replay_size = egui::vec2(68.0, 24.0);
+                            let replay_rect = egui::Rect::from_min_size(
+                                egui::pos2(preview_rect.min.x + 8.0, preview_rect.max.y - replay_size.y - 8.0),
+                                replay_size,
+                            );
+                            let mut replay_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(replay_rect));
+                            let replay_btn = egui::Button::new(
+                                RichText::new("↻ Replay")
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(ACCENT_CYAN_TEXT),
+                            )
+                            .fill(Color32::from_rgba_unmultiplied(9, 9, 11, 210))
+                            .stroke(Stroke::new(1.0, BORDER_HOVER))
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(replay_size);
+                            if replay_ui
+                                .add(replay_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                trigger_replay = true;
+                            }
+                        }
 
                         // Floating bottom-right Original / ASCII pill over the hero preview.
                         let toggle_label = if self.show_original_preview {
@@ -584,17 +779,74 @@ impl StudioApp {
                             ui.add_space(gap);
                         }
 
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
+                        draw_section_heading(ui, "TRANSITION");
+                        ui.add_space(6.0);
 
-                        // Primary CTA: full-width 40px "Apply Wallpaper" (#F4F4F5 on #09090B).
+                        let full_w = ui.available_width();
+                        egui::ComboBox::from_id_salt("transition_select")
+                            .width(full_w)
+                            .selected_text(
+                                RichText::new(item.transition_type.label())
+                                    .size(12.5)
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .show_ui(ui, |ui| {
+                                for &tr in TransitionType::ALL {
+                                    let selected = item.transition_type == tr;
+                                    if ui
+                                        .selectable_label(selected, tr.label())
+                                        .clicked()
+                                        && !selected
+                                    {
+                                        item.transition_type = tr;
+                                        metadata_changed = true;
+                                        trigger_replay = true;
+                                    }
+                                }
+                            });
+
+                        ui.add_space(gap);
+                        let dur_w = ((full_w - gap * 3.0) / 4.0).floor();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for (ms, label) in [
+                                (800u32, "0.8s"),
+                                (1100u32, "1.1s"),
+                                (1500u32, "1.5s"),
+                                (1800u32, "1.8s"),
+                            ] {
+                                let active = item.transition_duration_ms == ms;
+                                if draw_choice_pill(ui, label, active, egui::vec2(dur_w, 28.0))
+                                    && !active
+                                {
+                                    item.transition_duration_ms = ms;
+                                    metadata_changed = true;
+                                    trigger_replay = true;
+                                }
+                            }
+                        });
+
+                        ui.add_space(16.0);
+
+                        // Primary CTA: full-width 40px "Apply Wallpaper" with crisp state feedback.
+                        let just_applied = self
+                            .apply_pulse_started
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(1600));
+                        let (cta_text, cta_fill, cta_stroke, cta_text_col) = if just_applied {
+                            ctx.request_repaint_after(Duration::from_millis(100));
+                            ("Applied ✓", ACCENT_CYAN_TINT, Stroke::new(1.0, ACCENT_CYAN), ACCENT_CYAN_TEXT)
+                        } else {
+                            ("Apply Wallpaper", CTA_FILL, Stroke::NONE, CTA_TEXT)
+                        };
                         let apply_btn = egui::Button::new(
-                            RichText::new("Apply Wallpaper")
+                            RichText::new(cta_text)
                                 .strong()
                                 .size(14.0)
-                                .color(CTA_TEXT),
+                                .color(cta_text_col),
                         )
-                        .fill(CTA_FILL)
-                        .stroke(Stroke::NONE)
+                        .fill(cta_fill)
+                        .stroke(cta_stroke)
                         .corner_radius(CornerRadius::same(8))
                         .min_size(egui::vec2(ui.available_width(), 40.0));
                         if ui
@@ -841,14 +1093,21 @@ impl StudioApp {
             } else {
                 self.thumb_epoch += 1;
             }
-        } else if gpu_backend_changed {
+        } else if gpu_backend_changed || metadata_changed {
             if let Err(err) = self.library.save() {
-                self.set_status(format!("Failed to save GPU preference: {err}"), true);
+                self.set_status(format!("Failed to save settings: {err}"), true);
             }
         }
 
+        if trigger_replay {
+            let prev = self.last_selected_source.clone();
+            self.start_preview_transition(&ctx, prev, &item);
+        }
+
         if request_apply {
-            match apply_wallpaper(&self.library, &item) {
+            self.apply_pulse_started = Some(Instant::now());
+            ctx.request_repaint();
+            match apply_wallpaper(&mut self.library, &selected_id) {
                 Ok(msg) => {
                     self.active_id = Some(item.id.clone());
                     self.set_status(msg, false);
@@ -997,20 +1256,22 @@ impl StudioApp {
         let (card_rect, card_resp) =
             ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
         let hovered = card_resp.hovered();
+        let hover_t = ctx.animate_bool(card_resp.id.with("hover"), hovered);
+        if hover_t > 0.0 && hover_t < 1.0 {
+            ctx.request_repaint();
+        }
 
-        let card_fill = if hovered { BG_CARD_HOVER } else { BG_CARD };
+        let card_fill = lerp_color32(BG_CARD, BG_CARD_HOVER, hover_t);
         let (border_w, border_col) = if is_selected {
             (2.0, ACCENT_CYAN)
-        } else if hovered {
-            (1.0, BORDER_HOVER)
         } else {
-            (1.0, BORDER_SUBTLE)
+            (1.0, lerp_color32(BORDER_SUBTLE, ACCENT_CYAN, hover_t * 0.35))
         };
 
         ui.painter()
             .rect_filled(card_rect, CornerRadius::same(10), card_fill);
 
-        // Top 16:9 thumbnail inset cleanly by 4px with rounded corners.
+        // Top 16:9 thumbnail inset cleanly by 4px with clipped 1.0 -> 1.02 hover zoom.
         let thumb_rect = egui::Rect::from_min_size(
             card_rect.min + egui::vec2(4.0, 4.0),
             egui::vec2(card_w - 8.0, thumb_h - 4.0),
@@ -1021,9 +1282,17 @@ impl StudioApp {
             &item.thumb_ascii_path
         };
         if let Some(tex) = self.texture_for_path(ctx, thumb_path) {
+            let zoom = 1.0 + 0.02 * hover_t;
+            let half = 0.5 / zoom;
+            let uv = egui::Rect::from_min_max(
+                egui::pos2(0.5 - half, 0.5 - half),
+                egui::pos2(0.5 + half, 0.5 + half),
+            );
             let mut thumb_ui = ui.new_child(egui::UiBuilder::new().max_rect(thumb_rect));
             thumb_ui.add(
-                egui::Image::new((tex, thumb_rect.size())).corner_radius(CornerRadius::same(8)),
+                egui::Image::new((tex, thumb_rect.size()))
+                    .uv(uv)
+                    .corner_radius(CornerRadius::same(8)),
             );
         }
 
@@ -1041,17 +1310,11 @@ impl StudioApp {
             TEXT_PRIMARY,
         );
 
-        // Floating top-right ACTIVE pill when this wallpaper is applied.
+        // Floating top-right ACTIVE pill with cyan indicator dot when this wallpaper is applied.
         if is_active {
-            let active_w = 56.0;
-            paint_overlay_pill(
-                ui.painter(),
-                egui::pos2(thumb_rect.max.x - active_w - 8.0, thumb_rect.min.y + 8.0),
-                "ACTIVE",
-                ACCENT_CYAN_TINT,
-                ACCENT_CYAN,
-                ACCENT_CYAN_TEXT,
-            );
+            let active_w = 64.0;
+            let pill_min = egui::pos2(thumb_rect.max.x - active_w - 8.0, thumb_rect.min.y + 8.0);
+            paint_active_pill(ui.painter(), pill_min, hover_t);
         }
 
         // Bottom footer (10px horizontal padding).
@@ -1098,15 +1361,159 @@ impl StudioApp {
         let resp = card_resp
             .on_hover_text(&item.title)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.clicked() {
+        if resp.clicked() && self.selected_id.as_deref() != Some(item.id.as_str()) {
+            let prev = self.last_selected_source.clone();
             self.selected_id = Some(item.id.clone());
+            self.last_selected_source =
+                Some((item.thumb_orig_path.clone(), item.style.color_mode()));
+            self.start_preview_transition(ctx, prev, item);
         }
+    }
+
+    fn draw_header_badge(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+        let hover_t = ctx.animate_bool(resp.id.with("badge_hover"), resp.hovered());
+        let pulse_t = self
+            .apply_pulse_started
+            .and_then(|t| {
+                let s = t.elapsed().as_secs_f32();
+                if s < 0.75 {
+                    Some(s / 0.75)
+                } else {
+                    None
+                }
+            });
+
+        let animating = (hover_t > 0.0) || pulse_t.is_some();
+        if animating {
+            ctx.request_repaint();
+        }
+        let time = ctx.input(|i| i.time) as f32;
+
+        let painter = ui.painter_at(rect);
+        let border_col = lerp_color32(
+            BORDER_SUBTLE,
+            ACCENT_CYAN,
+            (hover_t * 0.65).max(pulse_t.map(|p| 1.0 - p).unwrap_or(0.0)),
+        );
+        painter.rect(
+            rect,
+            CornerRadius::same(7),
+            Color32::from_rgb(11, 13, 18),
+            Stroke::new(1.0, border_col),
+            egui::StrokeKind::Inside,
+        );
+
+        // Upper-left crisp light bars + diagonal cyan cascade frontier + lower-right animated 3x3 glyphs.
+        let p = rect.min;
+        painter.rect_filled(
+            egui::Rect::from_min_size(p + egui::vec2(5.0, 6.0), egui::vec2(10.0, 2.2)),
+            CornerRadius::same(1),
+            TEXT_PRIMARY,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(p + egui::vec2(5.0, 10.0), egui::vec2(7.0, 2.2)),
+            CornerRadius::same(1),
+            Color32::from_rgb(200, 204, 214),
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(p + egui::vec2(5.0, 14.0), egui::vec2(4.0, 2.2)),
+            CornerRadius::same(1),
+            TEXT_MUTED,
+        );
+        painter.line_segment(
+            [p + egui::vec2(5.0, 22.0), p + egui::vec2(22.0, 5.0)],
+            Stroke::new(1.8, ACCENT_CYAN),
+        );
+
+        let glyphs = ['#', '+', ':'];
+        for row in 0..3 {
+            for col in 0..3 {
+                if row + col < 2 {
+                    continue;
+                }
+                let gx = 13.0 + col as f32 * 4.5;
+                let gy = 13.0 + row as f32 * 4.5;
+                let phase = (time * 5.0 + col as f32 * 0.9 + row as f32 * 0.6).sin() * 0.5 + 0.5;
+                let sweep = pulse_t
+                    .map(|pt| {
+                        let d = (pt * 1.4 - (col + row) as f32 * 0.25).clamp(0.0, 1.0);
+                        (1.0 - (d - 0.5).abs() * 2.0).max(0.0)
+                    })
+                    .unwrap_or(0.0);
+                let glow = (hover_t * phase * 0.65).max(sweep);
+                let col_c = lerp_color32(Color32::from_rgb(130, 142, 162), ACCENT_CYAN_TEXT, glow);
+                let ch = glyphs[(row + col) % glyphs.len()];
+                painter.text(
+                    p + egui::vec2(gx, gy),
+                    egui::Align2::CENTER_CENTER,
+                    ch,
+                    egui::FontId::monospace(6.5),
+                    col_c,
+                );
+            }
+        }
+    }
+
+    fn draw_toast(&mut self, ctx: &egui::Context) {
+        let Some(toast) = &self.toast else {
+            return;
+        };
+        let elapsed = toast.created_at.elapsed().as_secs_f32();
+        let total = 3.1;
+        if elapsed >= total {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(16));
+
+        let alpha = if elapsed < 0.18 {
+            elapsed / 0.18
+        } else if elapsed > total - 0.35 {
+            ((total - elapsed) / 0.35).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let slide = (1.0 - (elapsed / 0.20).min(1.0)) * 12.0;
+        let a_u8 = (alpha * 255.0).round() as u8;
+
+        let (bg, border, fg) = if toast.is_error {
+            (
+                Color32::from_rgba_unmultiplied(38, 18, 21, a_u8),
+                Color32::from_rgba_unmultiplied(239, 68, 68, a_u8),
+                Color32::from_rgba_unmultiplied(252, 165, 165, a_u8),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(15, 28, 40, a_u8),
+                Color32::from_rgba_unmultiplied(56, 189, 248, a_u8),
+                Color32::from_rgba_unmultiplied(125, 211, 252, a_u8),
+            )
+        };
+
+        egui::Area::new(egui::Id::unique("studio_toast"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-368.0, -18.0 + slide))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(&toast.message).size(12.5).color(fg));
+                    });
+            });
     }
 }
 
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+        let ctx = ui.ctx().clone();
+        self.step_preview_transition(&ctx);
+
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
                 .iter()
@@ -1121,6 +1528,7 @@ impl eframe::App for StudioApp {
         self.draw_top_bar(ui);
         self.draw_inspector(ui);
         self.draw_grid(ui);
+        self.draw_toast(&ctx);
     }
 }
 
@@ -1248,4 +1656,47 @@ fn clean_display_title(raw: &str) -> String {
         }
     }
     s.replace('_', " ")
+}
+
+fn load_rgba_or_obsidian(path: &Path) -> RgbaFrame {
+    if let Ok(img) = image::open(path) {
+        let rgba = img.to_rgba8();
+        if let Ok(frame) = RgbaFrame::new(rgba.width(), rgba.height(), rgba.into_raw()) {
+            return frame;
+        }
+    }
+    RgbaFrame::new(64, 64, [10, 10, 12, 255].repeat(64 * 64)).expect("fallback 64x64")
+}
+
+fn lerp_color32(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+fn paint_active_pill(painter: &egui::Painter, min: egui::Pos2, hover_t: f32) {
+    let font = egui::FontId::monospace(10.5);
+    let galley = painter.layout_no_wrap("ACTIVE".to_string(), font, ACCENT_CYAN_TEXT);
+    let rect = egui::Rect::from_min_size(min, galley.size() + egui::vec2(22.0, 6.0));
+    painter.rect(
+        rect,
+        CornerRadius::same(6),
+        ACCENT_CYAN_TINT,
+        Stroke::new(1.0, ACCENT_CYAN),
+        egui::StrokeKind::Inside,
+    );
+    let dot_center = egui::pos2(rect.min.x + 8.5, rect.center().y);
+    let glow_r = 4.5 + hover_t * 1.2;
+    painter.circle_filled(
+        dot_center,
+        glow_r,
+        Color32::from_rgba_unmultiplied(56, 189, 248, 70),
+    );
+    painter.circle_filled(dot_center, 2.5, ACCENT_CYAN);
+    painter.galley(rect.min + egui::vec2(15.0, 3.0), galley, ACCENT_CYAN_TEXT);
 }

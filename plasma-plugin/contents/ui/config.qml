@@ -22,8 +22,26 @@ Kirigami.FormLayout {
     property alias cfg_EdgeThreshold: edgeThresholdSlider.value
     property alias cfg_BgBlend: bgBlendSlider.value
     property alias cfg_Charset: charsetField.text
+    property string cfg_TransitionType: "ascii_cascade"
+    property alias cfg_TransitionDurationMs: transitionDurSpin.value
 
     property alias formLayout: root
+
+    readonly property var transitionSlugs: [
+        "ascii_cascade",
+        "matrix_rain",
+        "glyph_decode",
+        "radial_shockwave",
+        "crt_sweep",
+        "luminance_bloom",
+        "ordered_dither",
+        "diagonal_curtain",
+        "typewriter",
+        "ascii_blinds",
+        "glitch_slice",
+        "random",
+        "none"
+    ]
 
     FileDialog {
         id: fileDialog
@@ -87,6 +105,44 @@ Kirigami.FormLayout {
             } else if (idx !== 0 && Math.abs(bgBlendSlider.value - 0.05) < 0.01) {
                 bgBlendSlider.value = 0.0
             }
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Transition:"
+
+        QQC2.ComboBox {
+            id: transitionCombo
+            model: [
+                "ASCII Cascade",
+                "Matrix Rain",
+                "Glyph Decode",
+                "Radial Shockwave",
+                "CRT Sweep",
+                "Luminance Bloom",
+                "Ordered Dither",
+                "Diagonal Curtain",
+                "Typewriter",
+                "ASCII Blinds",
+                "Glitch Slice",
+                "Random",
+                "None"
+            ]
+            currentIndex: Math.max(0, root.transitionSlugs.indexOf(root.cfg_TransitionType))
+            onActivated: function(idx) {
+                root.cfg_TransitionType = root.transitionSlugs[idx]
+            }
+        }
+
+        QQC2.SpinBox {
+            id: transitionDurSpin
+            from: 0
+            to: 3000
+            stepSize: 100
+        }
+
+        QQC2.Label {
+            text: "ms"
         }
     }
 

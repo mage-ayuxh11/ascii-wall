@@ -13,7 +13,7 @@ pub use types::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_render::StylePreset;
+    use core_render::{StylePreset, TransitionType};
     use image::{ImageBuffer, Rgba};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,6 +57,12 @@ mod tests {
             assert_eq!(item.media_type, MediaType::Image);
             assert!(item.thumb_orig_path.exists());
             assert!(item.thumb_ascii_path.exists());
+            assert!(item
+                .thumb_poster_path
+                .as_ref()
+                .is_some_and(|p| p.exists()));
+            assert_eq!(item.transition_type, TransitionType::AsciiCascade);
+            assert_eq!(item.transition_duration_ms, 1100);
             item.id.clone()
         };
 
@@ -67,8 +73,14 @@ mod tests {
         assert_eq!(mgr2.store.items[0].id, item_id);
 
         mgr2.store.items[0].style = StylePreset::Matrix;
+        mgr2.store.items[0].transition_type = TransitionType::MatrixRain;
+        mgr2.store.items[0].transition_duration_ms = 800;
         mgr2.refresh_ascii_thumbnail(&item_id)
             .expect("refresh ascii thumbnail");
+        let poster = mgr2.ensure_poster(&item_id).expect("ensure poster");
+        assert!(poster.exists());
+        let nonce = mgr2.bump_transition_nonce().expect("bump nonce");
+        assert_eq!(nonce, 1);
 
         let exported = mgr2
             .export_ascii_png(&item_id, Some(&export_dir))

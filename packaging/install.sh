@@ -20,6 +20,8 @@ fi
 
 mkdir -p "$BIN_DIR" "$APP_DIR" "$DATA_DIR/shaders" "$PLASMA_WALL_DIR" \
     "$DATA_ROOT/icons/hicolor/scalable/apps" \
+    "$DATA_ROOT/icons/hicolor/48x48/apps" \
+    "$DATA_ROOT/icons/hicolor/128x128/apps" \
     "$DATA_ROOT/icons/hicolor/256x256/apps"
 cp -f "$REPO_ROOT/target/release/ascii-wall" "$BIN_DIR/ascii-wall"
 cp -f "$REPO_ROOT/target/release/ascii-wall-studio" "$BIN_DIR/ascii-wall-studio"
@@ -27,8 +29,13 @@ chmod +x "$BIN_DIR/ascii-wall" "$BIN_DIR/ascii-wall-studio"
 
 cp -f "$REPO_ROOT/shaders/ascii.wgsl" "$DATA_DIR/shaders/ascii.wgsl"
 cp -f "$SCRIPT_DIR/icons/ascii-wall.svg" "$DATA_ROOT/icons/hicolor/scalable/apps/ascii-wall.svg"
+cp -f "$SCRIPT_DIR/icons/ascii-wall-48.png" "$DATA_ROOT/icons/hicolor/48x48/apps/ascii-wall.png"
+cp -f "$SCRIPT_DIR/icons/ascii-wall-128.png" "$DATA_ROOT/icons/hicolor/128x128/apps/ascii-wall.png"
 cp -f "$SCRIPT_DIR/icons/ascii-wall.png" "$DATA_ROOT/icons/hicolor/256x256/apps/ascii-wall.png"
 cp -f "$SCRIPT_DIR/ascii-wall-studio.desktop" "$APP_DIR/ascii-wall-studio.desktop"
+
+# Flush KDE icon & sycoca caches so taskbar/titlebar pick up the updated emblem immediately.
+rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache"
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$DATA_ROOT/icons/hicolor" >/dev/null 2>&1 || true
@@ -36,6 +43,10 @@ fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+fi
+
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 fi
 
 if command -v kpackagetool6 >/dev/null 2>&1; then

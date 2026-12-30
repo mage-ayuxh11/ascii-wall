@@ -253,3 +253,46 @@ fn headless_srgb_shadows_survive_and_bg_stays_deep_obsidian() {
         "expected deep #0A0A0C background (<= 16), got lifted channel {max_bg_channel}"
     );
 }
+
+#[test]
+fn transition_preview_renderer_renders_all_modes_cleanly() {
+    use core_render::{TransitionPreviewRenderer, TransitionType};
+
+    let shader_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/ascii.wgsl");
+    let config = RenderConfig {
+        cell_size: CellSize { width: 4, height: 8 },
+        color_mode: ColorMode::Truecolor,
+        scanline_strength: 0.0,
+        shader_path,
+        ..RenderConfig::default()
+    };
+
+    let prev = RgbaFrame::new(64, 64, [30, 80, 180, 255].repeat(64 * 64)).expect("prev frame");
+    let next = RgbaFrame::new(64, 64, [230, 180, 60, 255].repeat(64 * 64)).expect("next frame");
+
+    let mut preview =
+        TransitionPreviewRenderer::new(160, 90, config.clone()).expect("init preview renderer");
+
+    for &t in TransitionType::ALL {
+        let resolved = t.resolve_random(42);
+        preview
+            .prepare(
+                Some(&prev),
+                Some(ColorMode::Matrix),
+                &next,
+                config.clone(),
+                resolved,
+                0.5,
+            )
+            .expect("prepare transition");
+        let mid = preview
+            .render_frame(resolved, 0.5)
+            .expect("render transition midpoint");
+        assert_eq!((mid.width, mid.height), (160, 90));
+        let end = preview
+            .render_frame(resolved, 1.0)
+            .expect("render transition end");
+        assert_eq!((end.width, end.height), (160, 90));
+    }
+    preview.finish_transition();
+}

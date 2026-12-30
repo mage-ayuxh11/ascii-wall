@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use core_render::{ColorMode, StylePreset};
+use core_render::{ColorMode, StylePreset, TransitionType};
 use library::{LibraryError, LibraryItem, LibraryManager};
 use thiserror::Error;
 
@@ -21,26 +21,48 @@ pub enum ApplyError {
     DaemonLaunch(String),
 }
 
-/// Applies `item` as the live desktop wallpaper (KDE Plasma 6 via D-Bus, or standalone
-/// `ascii-wall` Wayland `Layer::Background` daemon on Niri/Hyprland) and writes `active.json`.
-pub fn apply_wallpaper(mgr: &LibraryManager, item: &LibraryItem) -> Result<String, ApplyError> {
-    mgr.save_active_state(item)?;
+/// Applies the item identified by `item_id` as the live desktop wallpaper (KDE Plasma 6 via
+/// D-Bus, or standalone `ascii-wall` Wayland `Layer::Background` daemon on Niri/Hyprland),
+/// ensuring its cached frame-0 poster and incrementing `transition_nonce`.
+pub fn apply_wallpaper(mgr: &mut LibraryManager, item_id: &str) -> Result<String, ApplyError> {
+    let _ = mgr.ensure_poster(item_id);
+    let nonce = mgr.bump_transition_nonce()?;
+
+    let item = mgr
+        .store
+        .items
+        .iter()
+        .find(|i| i.id == item_id)
+        .ok_or_else(|| LibraryError::ItemNotFound(item_id.to_string()))?
+        .clone();
+
+    let resolved_transition = item.transition_type.resolve_random(nonce);
+    mgr.save_active_state(&item)?;
 
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     if desktop.to_ascii_uppercase().contains("KDE") {
-        apply_kde_plasma(mgr, item)?;
-        Ok("Applied to KDE Plasma (local.ascii.wall)".to_string())
-    } else {
-        apply_standalone_daemon(mgr, item)?;
+        apply_kde_plasma(mgr, &item, resolved_transition, nonce)?;
         Ok(format!(
-            "Applied via ascii-wall Layer::Background (--gpu {})",
-            mgr.store.gpu_backend.cli_arg()
+            "Applied to KDE Plasma · {}",
+            resolved_transition.label()
+        ))
+    } else {
+        apply_standalone_daemon(mgr, &item, resolved_transition)?;
+        Ok(format!(
+            "Applied via ascii-wall (--gpu {}, {})",
+            mgr.store.gpu_backend.cli_arg(),
+            resolved_transition.label()
         ))
     }
 }
 
 /// Builds the KDE Plasma `evaluateScript` JS payload with properly JSON-escaped string literals.
-pub fn build_plasma_evaluate_script(mgr: &LibraryManager, item: &LibraryItem) -> String {
+pub fn build_plasma_evaluate_script(
+    mgr: &LibraryManager,
+    item: &LibraryItem,
+    resolved_transition: TransitionType,
+    nonce: u64,
+) -> String {
     let cfg = item.effective_render_config(mgr.shader_path().to_path_buf());
     let color_mode_int = match item.style {
         StylePreset::Mono => 3,
@@ -55,6 +77,15 @@ pub fn build_plasma_evaluate_script(mgr: &LibraryManager, item: &LibraryItem) ->
         .unwrap_or_else(|_| "\"\"".to_string());
     let charset_json =
         serde_json::to_string(&cfg.charset).unwrap_or_else(|_| "\" .:-=+*#%@\"".to_string());
+    let transition_json =
+        serde_json::to_string(resolved_transition.slug()).unwrap_or_else(|_| "\"ascii_cascade\"".to_string());
+    let poster_str = item
+        .thumb_poster_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let poster_json =
+        serde_json::to_string(&poster_str).unwrap_or_else(|_| "\"\"".to_string());
 
     format!(
         concat!(
@@ -73,6 +104,10 @@ pub fn build_plasma_evaluate_script(mgr: &LibraryManager, item: &LibraryItem) ->
             "    d.writeConfig(\"EdgeThreshold\", {edge_threshold:.3});\n",
             "    d.writeConfig(\"BgBlend\", {bg_blend:.3});\n",
             "    d.writeConfig(\"Charset\", {charset});\n",
+            "    d.writeConfig(\"TransitionType\", {transition});\n",
+            "    d.writeConfig(\"TransitionDurationMs\", {transition_ms});\n",
+            "    d.writeConfig(\"TransitionPosterPath\", {poster});\n",
+            "    d.writeConfig(\"TransitionNonce\", {nonce});\n",
             "    d.reloadConfig();\n",
             "}}"
         ),
@@ -86,11 +121,20 @@ pub fn build_plasma_evaluate_script(mgr: &LibraryManager, item: &LibraryItem) ->
         edge_threshold = cfg.edge_threshold,
         bg_blend = cfg.effective_bg_blend(),
         charset = charset_json,
+        transition = transition_json,
+        transition_ms = item.transition_duration_ms,
+        poster = poster_json,
+        nonce = nonce,
     )
 }
 
-fn apply_kde_plasma(mgr: &LibraryManager, item: &LibraryItem) -> Result<(), ApplyError> {
-    let script = build_plasma_evaluate_script(mgr, item);
+fn apply_kde_plasma(
+    mgr: &LibraryManager,
+    item: &LibraryItem,
+    resolved_transition: TransitionType,
+    nonce: u64,
+) -> Result<(), ApplyError> {
+    let script = build_plasma_evaluate_script(mgr, item, resolved_transition, nonce);
 
     let qdbus_bins = [
         "qdbus6",
@@ -151,7 +195,11 @@ fn apply_kde_plasma(mgr: &LibraryManager, item: &LibraryItem) -> Result<(), Appl
     Err(ApplyError::PlasmaDbus(errors.join("; ")))
 }
 
-fn apply_standalone_daemon(mgr: &LibraryManager, item: &LibraryItem) -> Result<(), ApplyError> {
+fn apply_standalone_daemon(
+    mgr: &LibraryManager,
+    item: &LibraryItem,
+    resolved_transition: TransitionType,
+) -> Result<(), ApplyError> {
     let pid_file = mgr.state_dir().join("daemon.pid");
     if let Ok(pid_str) = fs::read_to_string(&pid_file) {
         if let Ok(pid) = pid_str.trim().parse::<u32>() {
@@ -195,6 +243,10 @@ fn apply_standalone_daemon(mgr: &LibraryManager, item: &LibraryItem) -> Result<(
             &format!("{:.3}", cfg.effective_bg_blend()),
             "--scanlines",
             &format!("{:.3}", cfg.scanline_strength),
+            "--transition",
+            resolved_transition.slug(),
+            "--transition-ms",
+            &item.transition_duration_ms.to_string(),
             "--charset",
             &cfg.charset,
             "--shader",
@@ -265,12 +317,18 @@ mod tests {
             manual_overrides: None,
             thumb_ascii_path: root.join("a.png"),
             thumb_orig_path: root.join("o.png"),
+            thumb_poster_path: Some(root.join("poster.jpg")),
+            transition_type: TransitionType::AsciiCascade,
+            transition_duration_ms: 1100,
             added_at: "2026-01-01T00:00:00Z".to_string(),
         };
 
-        let script = build_plasma_evaluate_script(&mgr, &item);
+        let script = build_plasma_evaluate_script(&mgr, &item, TransitionType::AsciiCascade, 7);
         assert!(script.contains("d.writeConfig(\"InputPath\", \"/tmp/my wall's \\\"pic\\\".png\");"));
         assert!(script.contains("d.writeConfig(\"Charset\", \" .',:;clodxkO0KXN%@\");"));
+        assert!(script.contains("d.writeConfig(\"TransitionType\", \"ascii_cascade\");"));
+        assert!(script.contains("d.writeConfig(\"TransitionDurationMs\", 1100);"));
+        assert!(script.contains("d.writeConfig(\"TransitionNonce\", 7);"));
         assert!(!script.contains("\"\"/tmp"));
         assert_eq!(GpuBackend::Auto.cli_arg(), "auto");
 

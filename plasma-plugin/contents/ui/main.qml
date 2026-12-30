@@ -5,20 +5,54 @@ import org.kde.plasma.plasmoid
 WallpaperItem {
     id: root
 
-    readonly property string rawInput: (root.configuration.InputPath || "").trim()
-    readonly property string inputUrl: {
-        if (rawInput.length === 0)
+    function toFileUrl(raw) {
+        const s = (raw || "").trim()
+        if (s.length === 0)
             return ""
-        if (rawInput.startsWith("file://") || rawInput.startsWith("qrc:/") || rawInput.startsWith("http"))
-            return rawInput
-        return "file://" + rawInput
+        if (s.startsWith("file://") || s.startsWith("qrc:/") || s.startsWith("http"))
+            return s
+        return "file://" + s
     }
+
+    function resolveTransitionId(slug) {
+        const key = (slug || "ascii_cascade").trim().toLowerCase()
+        switch (key) {
+        case "none": return 0
+        case "ascii_cascade": return 1
+        case "matrix_rain": return 2
+        case "glyph_decode": return 3
+        case "radial_shockwave": return 4
+        case "crt_sweep": return 5
+        case "luminance_bloom": return 6
+        case "ordered_dither": return 7
+        case "diagonal_curtain": return 8
+        case "typewriter": return 9
+        case "ascii_blinds": return 10
+        case "glitch_slice": return 11
+        case "random": return 1 + Math.floor(Math.random() * 11)
+        default: return 1
+        }
+    }
+
+    readonly property string rawInput: (root.configuration.InputPath || "").trim()
+    readonly property string inputUrl: toFileUrl(rawInput)
+    readonly property string posterUrl: toFileUrl(root.configuration.TransitionPosterPath)
     readonly property bool isVideo: /\.(mp4|mkv|webm|mov|avi|m4v)$/i.test(rawInput)
-    readonly property string activeCharset: (root.configuration.Charset && root.configuration.Charset.length > 0)
-        ? root.configuration.Charset
-        : " .',:;clodxkO0KXN%@"
+    readonly property string currentDisplayUrl: posterUrl.length > 0
+        ? posterUrl
+        : (isVideo ? "" : inputUrl)
+    readonly property bool prevIsImage: prevDisplayUrl.length > 0
+        && !/\.(mp4|mkv|webm|mov|avi|m4v)(\?.*)?$/i.test(prevDisplayUrl)
+
+    readonly property string activeCharset: {
+        const raw = root.configuration.Charset || ""
+        if (raw.length === 0 || raw === ".',:;clodxkO0KXN%@")
+            return " .',:;clodxkO0KXN%@"
+        return raw
+    }
     readonly property bool useCustomAtlas: activeCharset !== " .',:;clodxkO0KXN%@"
     readonly property int colorModeInt: root.configuration.ColorMode
+    readonly property int transitionNonce: root.configuration.TransitionNonce || 0
 
     readonly property color effectiveBgColor: {
         if (colorModeInt === 1)
@@ -40,6 +74,111 @@ WallpaperItem {
 
     accentColor: colorModeInt === 0 ? effectiveBgColor : effectiveTintColor
 
+    // Transition engine state.
+    property bool initialized: false
+    property bool transitionActive: false
+    property bool waitingForPoster: false
+    property real transitionProgress: 1.0
+    property int activeTransitionId: 0
+    property int prevColorModeInt: 0
+    property string prevDisplayUrl: ""
+    property string settledDisplayUrl: ""
+    property int settledColorModeInt: 0
+    property string lastTriggerKey: ""
+
+    function currentTriggerKey() {
+        return inputUrl + "|" + colorModeInt + "|" + transitionNonce
+    }
+
+    function beginTransition(playFromScratch) {
+        if (!initialized || inputUrl.length === 0)
+            return
+
+        const dur = Math.max(0, root.configuration.TransitionDurationMs || 1100)
+        const tid = resolveTransitionId(root.configuration.TransitionType)
+
+        if (playFromScratch && tid > 0 && dur > 0) {
+            prevDisplayUrl = settledDisplayUrl
+            prevColorModeInt = settledColorModeInt
+            activeTransitionId = tid
+            transitionActive = true
+            transitionProgress = 0.0
+
+            if (isVideo) {
+                mediaPlayer.pause()
+                mediaPlayer.position = 0
+            }
+
+            const posterNeedsLoad = posterUrl.length > 0 && videoPosterImage.status !== Image.Ready && staticImage.status !== Image.Ready
+            if (isVideo && posterUrl.length > 0 && videoPosterImage.status !== Image.Ready) {
+                waitingForPoster = true
+            } else if (!isVideo && staticImage.status !== Image.Ready && inputUrl.length > 0) {
+                waitingForPoster = true
+            } else {
+                waitingForPoster = false
+                transitionAnim.duration = dur
+                transitionAnim.restart()
+            }
+        } else {
+            finishTransitionImmediately()
+        }
+    }
+
+    function finishTransitionImmediately() {
+        transitionAnim.stop()
+        waitingForPoster = false
+        transitionActive = false
+        transitionProgress = 1.0
+        activeTransitionId = 0
+        prevDisplayUrl = ""
+        settledDisplayUrl = currentDisplayUrl
+        settledColorModeInt = colorModeInt
+        if (isVideo && inputUrl.length > 0) {
+            mediaPlayer.play()
+        } else {
+            mediaPlayer.stop()
+        }
+    }
+
+    function maybeTriggerFromConfig() {
+        const key = currentTriggerKey()
+        if (!initialized || key === lastTriggerKey)
+            return
+        lastTriggerKey = key
+        beginTransition(true)
+    }
+
+    function scheduleTriggerCheck() {
+        if (initialized)
+            Qt.callLater(maybeTriggerFromConfig)
+    }
+
+    onInputUrlChanged: scheduleTriggerCheck()
+    onColorModeIntChanged: scheduleTriggerCheck()
+    onPosterUrlChanged: scheduleTriggerCheck()
+    onTransitionNonceChanged: scheduleTriggerCheck()
+
+    Component.onCompleted: {
+        lastTriggerKey = currentTriggerKey()
+        settledDisplayUrl = currentDisplayUrl
+        settledColorModeInt = colorModeInt
+        initialized = true
+        if (isVideo && inputUrl.length > 0) {
+            mediaPlayer.play()
+        }
+    }
+
+    NumberAnimation {
+        id: transitionAnim
+        target: root
+        property: "transitionProgress"
+        from: 0.0
+        to: 1.0
+        duration: 1100
+        easing.type: Easing.Linear
+        onFinished: root.finishTransitionImmediately()
+    }
+
     Rectangle {
         anchors.fill: parent
         color: root.effectiveBgColor
@@ -50,12 +189,33 @@ WallpaperItem {
         id: mediaContainer
         visible: true
         opacity: 0.001
-        width: root.isVideo
-            ? Math.max(1, mediaVideoOutput.sourceRect.width > 0 ? mediaVideoOutput.sourceRect.width : root.width)
-            : Math.max(1, staticImage.implicitWidth > 0 ? staticImage.implicitWidth : root.width)
-        height: root.isVideo
-            ? Math.max(1, mediaVideoOutput.sourceRect.height > 0 ? mediaVideoOutput.sourceRect.height : root.height)
-            : Math.max(1, staticImage.implicitHeight > 0 ? staticImage.implicitHeight : root.height)
+        readonly property bool showPosterForVideo: root.isVideo
+            && root.posterUrl.length > 0
+            && (root.transitionActive
+                || !mediaPlayer.hasVideo
+                || mediaPlayer.playbackState !== MediaPlayer.PlayingState
+                || mediaPlayer.position < 30)
+
+        width: {
+            if (root.isVideo) {
+                if (!showPosterForVideo && mediaVideoOutput.sourceRect.width > 0)
+                    return mediaVideoOutput.sourceRect.width
+                if (videoPosterImage.implicitWidth > 0)
+                    return videoPosterImage.implicitWidth
+                return Math.max(1, root.width)
+            }
+            return Math.max(1, staticImage.implicitWidth > 0 ? staticImage.implicitWidth : root.width)
+        }
+        height: {
+            if (root.isVideo) {
+                if (!showPosterForVideo && mediaVideoOutput.sourceRect.height > 0)
+                    return mediaVideoOutput.sourceRect.height
+                if (videoPosterImage.implicitHeight > 0)
+                    return videoPosterImage.implicitHeight
+                return Math.max(1, root.height)
+            }
+            return Math.max(1, staticImage.implicitHeight > 0 ? staticImage.implicitHeight : root.height)
+        }
 
         Image {
             id: staticImage
@@ -66,6 +226,13 @@ WallpaperItem {
             cache: false
             smooth: true
             fillMode: Image.Stretch
+            onStatusChanged: {
+                if (root.waitingForPoster && !root.isVideo && status === Image.Ready) {
+                    root.waitingForPoster = false
+                    transitionAnim.duration = Math.max(100, root.configuration.TransitionDurationMs || 1100)
+                    transitionAnim.restart()
+                }
+            }
         }
 
         MediaPlayer {
@@ -74,10 +241,12 @@ WallpaperItem {
             loops: MediaPlayer.Infinite
             videoOutput: mediaVideoOutput
             onSourceChanged: {
-                if (root.isVideo && root.inputUrl.length > 0)
-                    play()
-                else
+                if (!root.isVideo || root.inputUrl.length === 0) {
                     stop()
+                } else if (root.transitionActive || root.waitingForPoster) {
+                    pause()
+                    position = 0
+                }
             }
         }
 
@@ -86,6 +255,25 @@ WallpaperItem {
             anchors.fill: parent
             visible: root.isVideo && root.inputUrl.length > 0
             fillMode: VideoOutput.Stretch
+        }
+
+        // Crisp frame-0 poster overlay while videos hold at position 0 during transition.
+        Image {
+            id: videoPosterImage
+            anchors.fill: parent
+            visible: mediaContainer.showPosterForVideo
+            source: (root.isVideo && root.posterUrl.length > 0) ? root.posterUrl : ""
+            asynchronous: true
+            cache: false
+            smooth: true
+            fillMode: Image.Stretch
+            onStatusChanged: {
+                if (root.waitingForPoster && root.isVideo && status === Image.Ready) {
+                    root.waitingForPoster = false
+                    transitionAnim.duration = Math.max(100, root.configuration.TransitionDurationMs || 1100)
+                    transitionAnim.restart()
+                }
+            }
         }
     }
 
@@ -98,8 +286,41 @@ WallpaperItem {
         recursive: false
     }
 
+    // Independent outgoing-wallpaper source (unloaded when idle so zero extra GPU texture stays in RAM).
+    Item {
+        id: prevContainer
+        visible: true
+        opacity: 0.001
+        width: Math.max(16, prevMediaImage.implicitWidth > 0 ? prevMediaImage.implicitWidth : 16)
+        height: Math.max(16, prevMediaImage.implicitHeight > 0 ? prevMediaImage.implicitHeight : 16)
+
+        Rectangle {
+            anchors.fill: parent
+            color: root.effectiveBgColor
+        }
+
+        Image {
+            id: prevMediaImage
+            anchors.fill: parent
+            visible: root.prevIsImage
+            source: root.prevIsImage ? root.prevDisplayUrl : ""
+            asynchronous: false
+            cache: false
+            smooth: true
+            fillMode: Image.Stretch
+        }
+    }
+
+    ShaderEffectSource {
+        id: prevSourceTex
+        sourceItem: prevContainer
+        hideSource: true
+        live: root.transitionActive
+        smooth: true
+        recursive: false
+    }
+
     // Pre-baked 1D glyph strip matching core-render's DejaVuSansMono.ttf atlas.
-    // Note: keep mipmap disabled because NPOT 1D strip mipmaps can break RHI sampling on some GPUs.
     Image {
         id: prebakedAtlas
         source: "../assets/glyph_atlas.png"
@@ -147,6 +368,7 @@ WallpaperItem {
 
         readonly property variant uSourceTex: sourceTex
         readonly property variant uGlyphAtlas: root.useCustomAtlas ? customAtlasTex : prebakedAtlas
+        readonly property variant uPrevTex: prevSourceTex
 
         readonly property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
         readonly property vector2d uCellSize: Qt.vector2d(
@@ -167,5 +389,12 @@ WallpaperItem {
         readonly property real uBgBlend: root.configuration.BgBlend
         readonly property color uTintColor: root.effectiveTintColor
         readonly property color uBgColor: root.effectiveBgColor
+        readonly property vector2d uPrevMediaResolution: Qt.vector2d(
+            Math.max(1, prevContainer.width),
+            Math.max(1, prevContainer.height)
+        )
+        readonly property real uTransitionType: root.transitionActive ? root.activeTransitionId : 0.0
+        readonly property real uTransitionProgress: root.transitionProgress
+        readonly property real uPrevColorMode: root.prevColorModeInt
     }
 }

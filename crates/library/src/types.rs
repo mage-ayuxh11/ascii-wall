@@ -1,9 +1,13 @@
 use std::path::PathBuf;
 
-use core_render::{AutoTuneParams, CellSize, RenderConfig, StylePreset};
+use core_render::{AutoTuneParams, CellSize, ColorMode, RenderConfig, StylePreset, TransitionType};
 use serde::{Deserialize, Serialize};
 
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
+
+fn default_transition_ms() -> u32 {
+    1100
+}
 
 /// Media category stored in the library.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -127,6 +131,12 @@ pub struct LibraryItem {
     pub manual_overrides: Option<ManualOverrides>,
     pub thumb_ascii_path: PathBuf,
     pub thumb_orig_path: PathBuf,
+    #[serde(default)]
+    pub thumb_poster_path: Option<PathBuf>,
+    #[serde(default)]
+    pub transition_type: TransitionType,
+    #[serde(default = "default_transition_ms")]
+    pub transition_duration_ms: u32,
     pub added_at: String,
 }
 
@@ -170,6 +180,8 @@ pub struct LibraryStore {
     pub version: u32,
     #[serde(default)]
     pub gpu_backend: GpuBackend,
+    #[serde(default)]
+    pub transition_nonce: u64,
     pub items: Vec<LibraryItem>,
 }
 
@@ -178,6 +190,7 @@ impl Default for LibraryStore {
         Self {
             version: LIBRARY_SCHEMA_VERSION,
             gpu_backend: GpuBackend::Auto,
+            transition_nonce: 0,
             items: Vec::new(),
         }
     }
@@ -199,5 +212,19 @@ pub struct ActiveWallpaperState {
     pub charset: String,
     #[serde(default)]
     pub gpu_backend: GpuBackend,
+    #[serde(default)]
+    pub transition_type: TransitionType,
+    #[serde(default = "default_transition_ms")]
+    pub transition_duration_ms: u32,
+    #[serde(default)]
+    pub transition_poster_path: Option<PathBuf>,
+    #[serde(default)]
+    pub transition_nonce: u64,
+    #[serde(default)]
+    pub prev_source_path: Option<PathBuf>,
+    #[serde(default)]
+    pub prev_poster_path: Option<PathBuf>,
+    #[serde(default)]
+    pub prev_color_mode: Option<ColorMode>,
     pub applied_at: String,
 }

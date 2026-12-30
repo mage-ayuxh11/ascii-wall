@@ -1,6 +1,7 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use core_render::{AsciiRenderer, RenderConfig};
+use core_render::{AsciiRenderer, RenderConfig, TransitionType};
 use media_decode::MediaSource;
 
 use crate::error::SurfaceError;
@@ -95,6 +96,62 @@ pub(crate) fn create_renderer_for_surface(
     Ok(renderer)
 }
 
+/// Drives an intro GPU transition from blank/black to the initial static image or held video frame 0.
+pub(crate) struct StartupTransition {
+    transition: TransitionType,
+    duration: Duration,
+    started_at: Option<Instant>,
+    has_media_frame: bool,
+    completed: bool,
+}
+
+impl StartupTransition {
+    pub(crate) fn new(transition: TransitionType, duration_ms: u32, is_static: bool) -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1);
+        let resolved = transition.resolve_random(seed);
+        let completed = resolved == TransitionType::None || duration_ms == 0;
+        Self {
+            transition: resolved,
+            duration: Duration::from_millis(duration_ms.max(1) as u64),
+            started_at: None,
+            has_media_frame: is_static,
+            completed,
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        !self.completed
+    }
+
+    pub(crate) fn mark_media_ready(&mut self) {
+        self.has_media_frame = true;
+    }
+
+    fn advance(&mut self, renderer: &mut AsciiRenderer, media: &mut MediaSource) -> bool {
+        if self.completed {
+            media.set_video_paused(false);
+            return false;
+        }
+        if !self.has_media_frame {
+            renderer.set_transition(self.transition, 0.0, None);
+            return false;
+        }
+        let start = *self.started_at.get_or_insert_with(Instant::now);
+        let raw = (start.elapsed().as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0);
+        if raw >= 1.0 {
+            self.completed = true;
+            renderer.clear_prev_media();
+            media.set_video_paused(false);
+        } else {
+            renderer.set_transition(self.transition, raw, None);
+        }
+        true
+    }
+}
+
 /// Returns unused glibc heap arenas (e.g. naga WGSL compiler and image decoder buffers)
 /// back to the OS to keep daemon RSS low.
 pub(crate) fn trim_process_heap() {
@@ -116,14 +173,19 @@ pub(crate) fn render_surface_frame(
     surface_config: &wgpu::SurfaceConfiguration,
     renderer: &mut AsciiRenderer,
     media: &mut MediaSource,
+    transition: &mut StartupTransition,
     force_redraw: bool,
 ) -> Result<(), SurfaceError> {
     let mut dirty = force_redraw;
     if let MediaSource::Video(stream) = media {
         if let Some(latest) = stream.receiver.try_iter().last() {
             renderer.update_media(&latest)?;
+            transition.mark_media_ready();
             dirty = true;
         }
+    }
+    if transition.advance(renderer, media) {
+        dirty = true;
     }
     if renderer.poll_shader_reload() {
         dirty = true;

@@ -121,7 +121,7 @@ pub fn render_headless_rgba(
         .map_err(|e| RenderError::InvalidFrame(e.to_string()))
 }
 
-fn request_headless_adapter() -> Result<wgpu::Adapter, RenderError> {
+pub(crate) fn request_headless_adapter() -> Result<wgpu::Adapter, RenderError> {
     let attempts = [
         (wgpu::Backends::VULKAN, false),
         (wgpu::Backends::VULKAN, true),
