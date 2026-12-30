@@ -28,10 +28,19 @@ cp -f "$REPO_ROOT/target/release/ascii-wall-studio" "$BIN_DIR/ascii-wall-studio"
 chmod +x "$BIN_DIR/ascii-wall" "$BIN_DIR/ascii-wall-studio"
 
 cp -f "$REPO_ROOT/shaders/ascii.wgsl" "$DATA_DIR/shaders/ascii.wgsl"
-cp -f "$SCRIPT_DIR/icons/ascii-wall.svg" "$DATA_ROOT/icons/hicolor/scalable/apps/ascii-wall.svg"
-cp -f "$SCRIPT_DIR/icons/ascii-wall-48.png" "$DATA_ROOT/icons/hicolor/48x48/apps/ascii-wall.png"
-cp -f "$SCRIPT_DIR/icons/ascii-wall-128.png" "$DATA_ROOT/icons/hicolor/128x128/apps/ascii-wall.png"
-cp -f "$SCRIPT_DIR/icons/ascii-wall.png" "$DATA_ROOT/icons/hicolor/256x256/apps/ascii-wall.png"
+
+# Remove legacy 'ascii-wall.*' icons so KDE resolves the fresh 'ascii-wall-studio' icon name
+# instead of serving an older pixmap cached inside kwin_wayland's in-memory icon loader.
+rm -f \
+    "$DATA_ROOT/icons/hicolor/scalable/apps/ascii-wall.svg" \
+    "$DATA_ROOT/icons/hicolor/48x48/apps/ascii-wall.png" \
+    "$DATA_ROOT/icons/hicolor/128x128/apps/ascii-wall.png" \
+    "$DATA_ROOT/icons/hicolor/256x256/apps/ascii-wall.png"
+
+cp -f "$SCRIPT_DIR/icons/ascii-wall.svg" "$DATA_ROOT/icons/hicolor/scalable/apps/ascii-wall-studio.svg"
+cp -f "$SCRIPT_DIR/icons/ascii-wall-48.png" "$DATA_ROOT/icons/hicolor/48x48/apps/ascii-wall-studio.png"
+cp -f "$SCRIPT_DIR/icons/ascii-wall-128.png" "$DATA_ROOT/icons/hicolor/128x128/apps/ascii-wall-studio.png"
+cp -f "$SCRIPT_DIR/icons/ascii-wall.png" "$DATA_ROOT/icons/hicolor/256x256/apps/ascii-wall-studio.png"
 cp -f "$SCRIPT_DIR/ascii-wall-studio.desktop" "$APP_DIR/ascii-wall-studio.desktop"
 
 # Flush KDE icon & sycoca caches so taskbar/titlebar pick up the updated emblem immediately.
