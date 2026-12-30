@@ -20,25 +20,26 @@
 - **11 GPU-Accelerated ASCII Transitions & First-Frame Cascade**:
   - `ASCII Cascade` (signature 3-stage vertical waterfall with dark trough & ice-cyan frontier), `Matrix Rain`, `Glyph Decode`, `Radial Shockwave`, `CRT Sweep`, `Luminance Bloom`, `Ordered Dither`, `Diagonal Curtain`, `Typewriter`, `ASCII Blinds`, and `Glitch Slice` (plus `Random` / `None`) with `0.8s`, `1.1s`, `1.5s`, and `1.8s` durations.
   - **First-Frame Video Handoff**: Videos freeze cleanly on a cached frame-0 poster while cascading onto the screen and seamlessly unpause once the transition settles.
-- **Zero-GPU Idle & Auto-Pause (`PauseWhenCovered`)**:
-  - Static wallpapers stop submitting frames cleanly once idle (`0` FPS GPU work).
-  - KDE Plasma plugin automatically pauses `MediaPlayer` whenever a non-minimized maximized or fullscreen window covers the current screen/activity/virtual desktop (configurable in Plasma settings or Studio's **Advanced (Auto)** drawer).
+- **Zero-GPU Idle, Cell-Grid Downsampling & Smart Auto-Pause**:
+  - Plasma's offscreen `ShaderEffectSource` downsamples video/images straight to the exact cell-grid resolution (`gridCols x gridRows`, e.g. ~384×108 for `5x10`), reducing FBO memory bandwidth ~30×–70× and pacing steady video updates via a lightweight `Timer` instead of over-shading above target FPS.
+  - Performance profiles: **`Eco (Old GPU)`** (24 FPS, skips gradient neighbor reads), **`Balanced`** (30 FPS, default), and **`Smooth`** (60 FPS) in Studio (**Advanced (Auto)**), KDE Wallpaper settings, or `--fps 24 --no-edges` on standalone Wayland CLI.
+  - Static wallpapers submit **0** frames/sec when idle, and `PauseWhenCovered` automatically pauses `MediaPlayer` whenever a non-minimized maximized or fullscreen window covers the desktop.
 
 ## Dependencies
 
 ### Arch / CachyOS
 ```bash
-sudo pacman -S rust wayland wayland-protocols vulkan-icd-loader qt6-base qt6-declarative qt6-multimedia qt6-shadertools ffmpeg librsvg
+sudo pacman -S rust wayland wayland-protocols vulkan-icd-loader qt6-base qt6-declarative qt6-multimedia qt6-shadertools ffmpeg librsvg libva-mesa-driver intel-media-driver
 ```
 
 ### Debian / Ubuntu
 ```bash
-sudo apt install cargo rustc libwayland-dev wayland-protocols libvulkan-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev librsvg2-bin
+sudo apt install cargo rustc libwayland-dev wayland-protocols libvulkan-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev librsvg2-bin intel-media-va-driver i965-va-driver mesa-va-drivers
 ```
 
 ### Fedora
 ```bash
-sudo dnf install cargo rust wayland-devel wayland-protocols-devel vulkan-loader-devel pkgconf-pkg-config ffmpeg-free-devel librsvg2-tools
+sudo dnf install cargo rust wayland-devel wayland-protocols-devel vulkan-loader-devel pkgconf-pkg-config ffmpeg-free-devel librsvg2-tools libva-intel-driver intel-media-driver mesa-va-drivers
 ```
 
 ## Build & Install
@@ -77,8 +78,9 @@ ascii-wall --input /path/to/wallpaper.png --mode truecolor --cell-size 6x12 --wi
 
 ## Troubleshooting
 
-### Hybrid AMD/Intel + NVIDIA Laptops (KDE Plasma)
-To keep Qt Multimedia decoding video wallpapers on your integrated GPU via VA-API instead of waking the NVIDIA discrete GPU, add a user systemd drop-in for `plasma-plasmashell`:
+### Hybrid AMD/Intel + NVIDIA Laptops & Older iGPUs (KDE Plasma)
+- On older Intel/AMD integrated-GPU laptops, select **`Eco (Old GPU)`** in **Advanced (Auto)** (or KDE Wallpaper settings **Performance -> Eco**) and ensure your VA-API driver (`libva-intel-driver` / `intel-media-driver` on Intel, `libva-mesa-driver` on AMD) is installed so video decoding stays off the CPU.
+- On hybrid AMD/Intel + NVIDIA laptops, keep Qt Multimedia decoding video wallpapers on your integrated GPU via VA-API instead of waking the NVIDIA discrete GPU with a user systemd drop-in for `plasma-plasmashell`:
 
 ```bash
 mkdir -p ~/.config/systemd/user/plasma-plasmashell.service.d

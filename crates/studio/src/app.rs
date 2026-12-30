@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use core_render::{
-    CellSize, ColorMode, RgbaFrame, StylePreset, TransitionPreviewRenderer, TransitionType,
+    CellSize, ColorMode, PerformanceMode, RgbaFrame, StylePreset, TransitionPreviewRenderer,
+    TransitionType,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use library::{DetailPreset, GpuBackend, LibraryItem, LibraryManager, ManualOverrides, MediaType};
@@ -1025,6 +1026,31 @@ impl StudioApp {
                                 );
                                 needs_thumb_refresh = true;
                             }
+
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("Performance Profile")
+                                    .small()
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(4.0);
+                            let perf_w = ((ui.available_width() - 12.0) / 3.0).floor();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for mode in PerformanceMode::ALL {
+                                    let active = self.library.store.performance_mode == mode;
+                                    if draw_choice_pill(
+                                        ui,
+                                        mode.label(),
+                                        active,
+                                        egui::vec2(perf_w, 26.0),
+                                    ) && !active
+                                    {
+                                        self.library.store.performance_mode = mode;
+                                        metadata_changed = true;
+                                    }
+                                }
+                            });
 
                             ui.add_space(8.0);
                             ui.label(

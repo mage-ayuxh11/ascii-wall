@@ -88,6 +88,10 @@ struct Cli {
     #[arg(long, default_value_t = 0.28)]
     edge_threshold: f32,
 
+    /// Disable directional edge glyph gradient reads to minimize GPU bandwidth on older iGPUs
+    #[arg(long)]
+    no_edges: bool,
+
     /// Raw luma floor below which flat regions drop cleanly to background color (0.0 to 1.0)
     #[arg(long, default_value_t = 0.06)]
     dark_floor: f32,
@@ -181,7 +185,7 @@ fn main() -> Result<()> {
         contrast: cli.contrast,
         scanline_strength: cli.scanlines,
         dark_floor: cli.dark_floor,
-        edge_threshold: cli.edge_threshold,
+        edge_threshold: if cli.no_edges { 1.0 } else { cli.edge_threshold },
         bg_blend: cli.bg_blend,
         charset: cli.charset,
         tint_color,

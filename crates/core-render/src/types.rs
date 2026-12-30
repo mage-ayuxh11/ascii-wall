@@ -299,6 +299,74 @@ impl FromStr for TransitionType {
     }
 }
 
+/// Video & shader performance profile trading visual edge detail / FPS for lower iGPU load.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PerformanceMode {
+    Eco,
+    #[default]
+    Balanced,
+    Smooth,
+}
+
+impl PerformanceMode {
+    pub const ALL: [Self; 3] = [Self::Eco, Self::Balanced, Self::Smooth];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::Smooth => "smooth",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Eco => "Eco (Old GPU)",
+            Self::Balanced => "Balanced",
+            Self::Smooth => "Smooth",
+        }
+    }
+
+    /// Target video frame rate cap for this profile.
+    pub const fn target_fps(self) -> u32 {
+        match self {
+            Self::Eco => 24,
+            Self::Balanced => 30,
+            Self::Smooth => 60,
+        }
+    }
+
+    /// Optional edge-threshold override (`1.0` skips edge neighbor reads in Eco mode).
+    pub const fn edge_threshold_override(self) -> Option<f32> {
+        match self {
+            Self::Eco => Some(1.0),
+            Self::Balanced | Self::Smooth => None,
+        }
+    }
+}
+
+impl fmt::Display for PerformanceMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.slug())
+    }
+}
+
+impl FromStr for PerformanceMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "eco" => Ok(Self::Eco),
+            "balanced" => Ok(Self::Balanced),
+            "smooth" => Ok(Self::Smooth),
+            other => Err(format!(
+                "invalid performance mode '{other}', expected eco, balanced, or smooth"
+            )),
+        }
+    }
+}
+
 impl FromStr for ColorMode {
     type Err = String;
 

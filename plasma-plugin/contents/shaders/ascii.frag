@@ -37,20 +37,6 @@ struct CellEval {
     float isBlank;
 };
 
-vec3 srgb_to_linear(vec3 srgb) {
-    vec3 c = clamp(srgb, vec3(0.0), vec3(1.0));
-    vec3 low = c / 12.92;
-    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
-    return mix(low, high, greaterThan(c, vec3(0.04045)));
-}
-
-vec3 linear_to_srgb(vec3 rgb) {
-    vec3 c = max(rgb, vec3(0.0));
-    vec3 low = c * 12.92;
-    vec3 high = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
-    return mix(low, high, greaterThan(c, vec3(0.0031308)));
-}
-
 float srgb_luma(vec3 srgb) {
     return dot(srgb, vec3(0.2126, 0.7152, 0.0722));
 }
@@ -86,23 +72,13 @@ vec4 compute_cover_uv(vec2 res, vec2 cell, vec2 screen_uv, vec2 media_res) {
     return vec4(cell_uv, step_uv);
 }
 
-float sample_tex_luma(bool use_prev, vec2 uv) {
+vec3 sample_tex_srgb(bool use_prev, vec2 uv) {
     vec2 cuv = clamp(uv, vec2(0.0), vec2(1.0));
-    vec3 srgb = use_prev ? texture(uPrevTex, cuv).rgb : texture(uSourceTex, cuv).rgb;
-    return srgb_luma(srgb);
+    return use_prev ? texture(uPrevTex, cuv).rgb : texture(uSourceTex, cuv).rgb;
 }
 
-vec3 sample_tex_avg_srgb(bool use_prev, vec2 center_uv, vec2 step_uv) {
-    vec2 q = step_uv * 0.25;
-    vec2 uv0 = clamp(center_uv + vec2(-q.x, -q.y), vec2(0.0), vec2(1.0));
-    vec2 uv1 = clamp(center_uv + vec2( q.x, -q.y), vec2(0.0), vec2(1.0));
-    vec2 uv2 = clamp(center_uv + vec2(-q.x,  q.y), vec2(0.0), vec2(1.0));
-    vec2 uv3 = clamp(center_uv + vec2( q.x,  q.y), vec2(0.0), vec2(1.0));
-    vec3 c0 = use_prev ? srgb_to_linear(texture(uPrevTex, uv0).rgb) : srgb_to_linear(texture(uSourceTex, uv0).rgb);
-    vec3 c1 = use_prev ? srgb_to_linear(texture(uPrevTex, uv1).rgb) : srgb_to_linear(texture(uSourceTex, uv1).rgb);
-    vec3 c2 = use_prev ? srgb_to_linear(texture(uPrevTex, uv2).rgb) : srgb_to_linear(texture(uSourceTex, uv2).rgb);
-    vec3 c3 = use_prev ? srgb_to_linear(texture(uPrevTex, uv3).rgb) : srgb_to_linear(texture(uSourceTex, uv3).rgb);
-    return linear_to_srgb((c0 + c1 + c2 + c3) * 0.25);
+float sample_tex_luma(bool use_prev, vec2 uv) {
+    return srgb_luma(sample_tex_srgb(use_prev, uv));
 }
 
 CellEval eval_cell(
@@ -118,7 +94,9 @@ CellEval eval_cell(
     vec2 cell_uv = clamp(mapped.xy + uv_offset, vec2(0.0), vec2(1.0));
     vec2 step_uv = mapped.zw;
 
-    vec3 avg_srgb = sample_tex_avg_srgb(use_prev, cell_uv, step_uv);
+    // Single center tap on the cell-grid-downsampled ShaderEffectSource FBO avoids
+    // redundant sub-cell reads and cross-cell bleed.
+    vec3 avg_srgb = sample_tex_srgb(use_prev, cell_uv);
     float raw_luma = srgb_luma(avg_srgb);
 
     // Fast 4-tap cross gradient (N/S/E/W); skip entirely when edge overrides are disabled.

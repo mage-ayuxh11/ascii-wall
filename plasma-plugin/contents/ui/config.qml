@@ -25,6 +25,7 @@ Kirigami.FormLayout {
     property string cfg_TransitionType: "ascii_cascade"
     property alias cfg_TransitionDurationMs: transitionDurSpin.value
     property alias cfg_PauseWhenCovered: pauseCoveredCheck.checked
+    property string cfg_PerformanceMode: "balanced"
 
     property alias formLayout: root
 
@@ -144,6 +145,21 @@ Kirigami.FormLayout {
 
         QQC2.Label {
             text: "ms"
+        }
+    }
+
+    QQC2.ComboBox {
+        id: perfCombo
+        Kirigami.FormData.label: "Performance:"
+        readonly property var perfSlugs: ["eco", "balanced", "smooth"]
+        model: [
+            "Eco — Old GPU (24 FPS, No Edges)",
+            "Balanced (30 FPS)",
+            "Smooth (60 FPS)"
+        ]
+        currentIndex: Math.max(0, perfSlugs.indexOf(root.cfg_PerformanceMode))
+        onActivated: function(idx) {
+            root.cfg_PerformanceMode = perfSlugs[idx]
         }
     }
 

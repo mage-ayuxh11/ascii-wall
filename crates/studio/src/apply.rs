@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use core_render::{ColorMode, StylePreset, TransitionType};
+use core_render::{ColorMode, PerformanceMode, StylePreset, TransitionType};
 use library::{LibraryError, LibraryItem, LibraryManager};
 use thiserror::Error;
 
@@ -86,6 +86,9 @@ pub fn build_plasma_evaluate_script(
         .unwrap_or_default();
     let poster_json =
         serde_json::to_string(&poster_str).unwrap_or_else(|_| "\"\"".to_string());
+    let perf_json = serde_json::to_string(mgr.store.performance_mode.slug())
+        .unwrap_or_else(|_| "\"balanced\"".to_string());
+    let fps_cap = mgr.store.performance_mode.target_fps();
 
     format!(
         concat!(
@@ -109,6 +112,8 @@ pub fn build_plasma_evaluate_script(
             "    d.writeConfig(\"TransitionPosterPath\", {poster});\n",
             "    d.writeConfig(\"TransitionNonce\", {nonce});\n",
             "    d.writeConfig(\"PauseWhenCovered\", {pause_covered});\n",
+            "    d.writeConfig(\"PerformanceMode\", {perf_mode});\n",
+            "    d.writeConfig(\"VideoFpsCap\", {fps_cap});\n",
             "    d.reloadConfig();\n",
             "}}"
         ),
@@ -127,6 +132,8 @@ pub fn build_plasma_evaluate_script(
         poster = poster_json,
         nonce = nonce,
         pause_covered = mgr.store.pause_when_covered,
+        perf_mode = perf_json,
+        fps_cap = fps_cap,
     )
 }
 
@@ -223,14 +230,17 @@ fn apply_standalone_daemon(
     };
 
     let bin = find_ascii_wall_binary()?;
-    let child = Command::new(&bin)
-        .arg("--input")
+    let target_fps = mgr.store.performance_mode.target_fps();
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--input")
         .arg(&item.source_path)
         .args([
             "--layer",
             "background",
             "--gpu",
             mgr.store.gpu_backend.cli_arg(),
+            "--fps",
+            &target_fps.to_string(),
             "--cell-size",
             &cfg.cell_size.to_string(),
             "--mode",
@@ -253,7 +263,11 @@ fn apply_standalone_daemon(
             &cfg.charset,
             "--shader",
         ])
-        .arg(mgr.shader_path())
+        .arg(mgr.shader_path());
+    if mgr.store.performance_mode == PerformanceMode::Eco {
+        cmd.arg("--no-edges");
+    }
+    let child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -332,6 +346,8 @@ mod tests {
         assert!(script.contains("d.writeConfig(\"TransitionDurationMs\", 1100);"));
         assert!(script.contains("d.writeConfig(\"TransitionNonce\", 7);"));
         assert!(script.contains("d.writeConfig(\"PauseWhenCovered\", true);"));
+        assert!(script.contains("d.writeConfig(\"PerformanceMode\", \"balanced\");"));
+        assert!(script.contains("d.writeConfig(\"VideoFpsCap\", 30);"));
         assert!(!script.contains("\"\"/tmp"));
         assert_eq!(GpuBackend::Auto.cli_arg(), "auto");
 

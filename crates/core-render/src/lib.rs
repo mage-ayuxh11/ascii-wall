@@ -14,5 +14,5 @@ pub use headless::render_headless_rgba;
 pub use renderer::{AsciiRenderer, TransitionPreviewRenderer};
 pub use types::{
     encode_color_for_target, srgb_channel_to_linear, AsciiUniforms, CellSize, ColorMode,
-    RenderConfig, RgbaFrame, TransitionType,
+    PerformanceMode, RenderConfig, RgbaFrame, TransitionType,
 };

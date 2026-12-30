@@ -56,6 +56,40 @@ WallpaperItem {
     readonly property bool pauseWhenCovered: root.configuration.PauseWhenCovered !== undefined
         ? Boolean(root.configuration.PauseWhenCovered)
         : true
+    readonly property string performanceMode: (root.configuration.PerformanceMode || "balanced").trim().toLowerCase()
+    readonly property int configuredFpsCap: root.configuration.VideoFpsCap || 0
+    readonly property int effectiveFps: {
+        if (configuredFpsCap > 0)
+            return configuredFpsCap
+        if (performanceMode === "eco")
+            return 24
+        if (performanceMode === "smooth")
+            return 60
+        return 30
+    }
+    readonly property real effectiveEdgeThreshold: (performanceMode === "eco")
+        ? 1.0
+        : root.configuration.EdgeThreshold
+
+    readonly property int cellW: Math.max(3, root.configuration.CellWidth || 4)
+    readonly property int cellH: Math.max(6, root.configuration.CellHeight || 8)
+    readonly property int gridCols: Math.max(16, Math.ceil(Math.max(1, root.width) / cellW))
+    readonly property int gridRows: Math.max(16, Math.ceil(Math.max(1, root.height) / cellH))
+
+    function computeGridTexSize(mediaW, mediaH, cols, rows) {
+        const sw = Math.max(1, root.width)
+        const sh = Math.max(1, root.height)
+        const screenAspect = sw / sh
+        const mediaAspect = Math.max(1, mediaW) / Math.max(1, mediaH)
+        let tw = cols
+        let th = rows
+        if (mediaAspect > screenAspect) {
+            tw = Math.max(cols, Math.ceil(cols * (mediaAspect / screenAspect)))
+        } else if (mediaAspect < screenAspect) {
+            th = Math.max(rows, Math.ceil(rows * (screenAspect / mediaAspect)))
+        }
+        return Qt.size(Math.min(Math.max(16, tw), 1920), Math.min(Math.max(16, th), 1920))
+    }
 
     readonly property color effectiveBgColor: {
         if (colorModeInt === 1)
@@ -273,6 +307,19 @@ Item {
         onFinished: root.finishTransitionImmediately()
     }
 
+    // Paces steady video FBO updates to effectiveFps (24/30/60) without over-shading above cap.
+    // Completely stopped on static wallpapers, paused/covered desktops, and during full-rate transitions.
+    Timer {
+        id: videoTickTimer
+        interval: Math.max(16, Math.round(1000 / Math.max(1, root.effectiveFps)))
+        repeat: true
+        running: !root.transitionActive
+            && root.isVideo
+            && !root.shouldPauseForCover
+            && root.inputUrl.length > 0
+        onTriggered: sourceTex.scheduleUpdate()
+    }
+
     Rectangle {
         anchors.fill: parent
         color: root.effectiveBgColor
@@ -370,13 +417,14 @@ Item {
         }
     }
 
-    // Live updates ONLY while a video is actively playing unpaused or during an active transition,
-    // so static wallpapers & covered desktops submit 0 GPU frames/sec.
+    // Downsample offscreen FBO to cell-grid resolution (cuts FBO bandwidth 10x-50x).
+    // Live ONLY during transitions; steady video is paced by videoTickTimer and static images run 0 timers.
     ShaderEffectSource {
         id: sourceTex
         sourceItem: mediaContainer
+        textureSize: root.computeGridTexSize(mediaContainer.width, mediaContainer.height, root.gridCols, root.gridRows)
         hideSource: true
-        live: root.transitionActive || (root.isVideo && !root.shouldPauseForCover)
+        live: root.transitionActive
         smooth: true
         recursive: false
     }
@@ -409,6 +457,7 @@ Item {
     ShaderEffectSource {
         id: prevSourceTex
         sourceItem: prevContainer
+        textureSize: root.computeGridTexSize(prevContainer.width, prevContainer.height, root.gridCols, root.gridRows)
         hideSource: true
         live: root.transitionActive
         smooth: true
@@ -480,7 +529,7 @@ Item {
         readonly property real uColorMode: root.colorModeInt
         readonly property real uScanlines: root.configuration.Scanlines
         readonly property real uDarkFloor: root.configuration.DarkFloor
-        readonly property real uEdgeThreshold: root.configuration.EdgeThreshold
+        readonly property real uEdgeThreshold: root.effectiveEdgeThreshold
         readonly property real uBgBlend: root.configuration.BgBlend
         readonly property color uTintColor: root.effectiveTintColor
         readonly property color uBgColor: root.effectiveBgColor

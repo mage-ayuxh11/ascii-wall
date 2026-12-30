@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use core_render::{AutoTuneParams, CellSize, ColorMode, RenderConfig, StylePreset, TransitionType};
+use core_render::{
+    AutoTuneParams, CellSize, ColorMode, PerformanceMode, RenderConfig, StylePreset, TransitionType,
+};
 use serde::{Deserialize, Serialize};
 
 pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
@@ -184,6 +186,8 @@ pub struct LibraryStore {
     pub version: u32,
     #[serde(default)]
     pub gpu_backend: GpuBackend,
+    #[serde(default)]
+    pub performance_mode: PerformanceMode,
     #[serde(default = "default_true")]
     pub pause_when_covered: bool,
     #[serde(default)]
@@ -196,6 +200,7 @@ impl Default for LibraryStore {
         Self {
             version: LIBRARY_SCHEMA_VERSION,
             gpu_backend: GpuBackend::Auto,
+            performance_mode: PerformanceMode::Balanced,
             pause_when_covered: true,
             transition_nonce: 0,
             items: Vec::new(),
@@ -219,6 +224,8 @@ pub struct ActiveWallpaperState {
     pub charset: String,
     #[serde(default)]
     pub gpu_backend: GpuBackend,
+    #[serde(default)]
+    pub performance_mode: PerformanceMode,
     #[serde(default = "default_true")]
     pub pause_when_covered: bool,
     #[serde(default)]
