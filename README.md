@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 
 **`ascii-wall`** turns images and looping videos into real-time, aspect-accurate ASCII art wallpapers rendered cleanly on the GPU via Vulkan/WGSL (Niri, Hyprland, Sway via `zwlr_layer_shell_v1`), DirectX 12/Vulkan on Windows 10/11 (`Progman` / `WorkerW` behind desktop icons), and Qt 6 RHI (`local.ascii.wall` native KDE Plasma 6 wallpaper plugin).
 
-## Highlights (v0.2.1)
+## Highlights (v0.2.2)
 
 - **ASCII Wall Studio (`ascii-wall-studio`)**: Fast native Rust GUI (`eframe` / `egui`) in an obsidian & ice-cyan workspace with drag-and-drop import, cached ASCII/original previews, live GPU transition playback, 1-click presets (`Truecolor`, `Matrix`, `Amber`, `Mono`, `Retro CRT`), and full-resolution PNG export to `~/Pictures/ASCII/`.
 - **Auto-Tune Analyzer**: Analyzes perceptual sRGB luminance percentiles (`p5` / `p50` / `p95`) and gradient density per wallpaper so dark scenes preserve shadow detail and bright highlights avoid clipping.
