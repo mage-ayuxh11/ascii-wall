@@ -7,7 +7,9 @@ use core_render::{
     TransitionType,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
-use library::{DetailPreset, GpuBackend, LibraryItem, LibraryManager, ManualOverrides, MediaType};
+#[cfg(target_os = "linux")]
+use library::GpuBackend;
+use library::{DetailPreset, LibraryItem, LibraryManager, ManualOverrides, MediaType};
 
 use crate::apply::apply_wallpaper;
 use crate::APP_ICON_PNG;
@@ -532,6 +534,7 @@ impl StudioApp {
         let mut needs_thumb_refresh = false;
         let mut metadata_changed = false;
         let mut trigger_replay = false;
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut gpu_backend_changed = false;
         let mut request_apply = false;
         let mut request_export = false;
@@ -1052,30 +1055,33 @@ impl StudioApp {
                                 }
                             });
 
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new("Wayland GPU Backend (Niri/Hyprland)")
-                                    .small()
-                                    .color(TEXT_MUTED),
-                            );
-                            ui.add_space(4.0);
-                            let gpu_w = ((ui.available_width() - 18.0) / 4.0).floor();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                for backend in GpuBackend::ALL {
-                                    let active = self.library.store.gpu_backend == backend;
-                                    if draw_choice_pill(
-                                        ui,
-                                        backend.label(),
-                                        active,
-                                        egui::vec2(gpu_w, 26.0),
-                                    ) && !active
-                                    {
-                                        self.library.store.gpu_backend = backend;
-                                        gpu_backend_changed = true;
+                            #[cfg(target_os = "linux")]
+                            {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("Wayland GPU Backend (Niri/Hyprland)")
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                );
+                                ui.add_space(4.0);
+                                let gpu_w = ((ui.available_width() - 18.0) / 4.0).floor();
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for backend in GpuBackend::ALL {
+                                        let active = self.library.store.gpu_backend == backend;
+                                        if draw_choice_pill(
+                                            ui,
+                                            backend.label(),
+                                            active,
+                                            egui::vec2(gpu_w, 26.0),
+                                        ) && !active
+                                        {
+                                            self.library.store.gpu_backend = backend;
+                                            gpu_backend_changed = true;
+                                        }
                                     }
-                                }
-                            });
+                                });
+                            }
 
                             ui.add_space(8.0);
                             if ui
@@ -1086,6 +1092,24 @@ impl StudioApp {
                                 .changed()
                             {
                                 metadata_changed = true;
+                            }
+
+                            #[cfg(target_os = "windows")]
+                            {
+                                let mut run_startup = crate::apply::is_windows_startup_enabled();
+                                if ui
+                                    .checkbox(
+                                        &mut run_startup,
+                                        "Launch active wallpaper on Windows startup",
+                                    )
+                                    .changed()
+                                {
+                                    let _ = crate::apply::set_windows_startup(
+                                        run_startup,
+                                        &self.library,
+                                        Some(&item),
+                                    );
+                                }
                             }
 
                             ui.add_space(8.0);

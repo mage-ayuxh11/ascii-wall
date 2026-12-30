@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
@@ -128,6 +130,10 @@ struct Cli {
     #[arg(long, default_value_t = 1100)]
     transition_ms: u32,
 
+    /// Pause video playback when the desktop is covered by a maximized or fullscreen window
+    #[arg(long)]
+    pause_when_covered: bool,
+
     /// Optional path to a monospace TTF/OTF font file
     #[arg(long)]
     font: Option<PathBuf>,
@@ -207,6 +213,7 @@ fn main() -> Result<()> {
         cli.layer.into(),
         cli.transition,
         cli.transition_ms,
+        cli.pause_when_covered,
     )
     .context("failed to run ASCII wallpaper surface")?;
 

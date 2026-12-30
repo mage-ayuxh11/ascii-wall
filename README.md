@@ -10,12 +10,12 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 <h1 align="center">ascii-wall</h1>
 
 <p align="center">
-  <strong>GPU-accelerated ASCII art wallpaper engine &amp; Studio manager for Linux Wayland and KDE Plasma 6.</strong>
+  <strong>GPU-accelerated ASCII art wallpaper engine &amp; Studio manager for Linux Wayland, KDE Plasma 6, and Windows 10/11.</strong>
 </p>
 
 ---
 
-**`ascii-wall`** turns images and looping videos into real-time, aspect-accurate ASCII art wallpapers rendered cleanly on the GPU via Vulkan/WGSL (Niri, Hyprland, Sway via `zwlr_layer_shell_v1`) and Qt 6 RHI (`local.ascii.wall` native KDE Plasma 6 wallpaper plugin).
+**`ascii-wall`** turns images and looping videos into real-time, aspect-accurate ASCII art wallpapers rendered cleanly on the GPU via Vulkan/WGSL (Niri, Hyprland, Sway via `zwlr_layer_shell_v1`), DirectX 12/Vulkan on Windows 10/11 (`Progman` / `WorkerW` behind desktop icons), and Qt 6 RHI (`local.ascii.wall` native KDE Plasma 6 wallpaper plugin).
 
 ## Highlights (v0.2.1)
 
@@ -28,9 +28,14 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 - **Zero-GPU Idle, Cell-Grid Downsampling & Smart Auto-Pause**:
   - Plasma's offscreen `ShaderEffectSource` downsamples video/images straight to the exact cell-grid resolution (`gridCols x gridRows`, e.g. ~384×108 for `5x10`), reducing FBO memory bandwidth ~30×–70× and pacing steady video updates via a lightweight `Timer` instead of over-shading above target FPS.
   - Performance profiles: **`Eco (Old GPU)`** (24 FPS, skips gradient neighbor reads), **`Balanced`** (30 FPS, default), and **`Smooth`** (60 FPS) in Studio (**Advanced (Auto)**), KDE Wallpaper settings, or `--fps 24 --no-edges` on standalone Wayland CLI.
-  - Static wallpapers submit **0** frames/sec when idle, and `PauseWhenCovered` automatically pauses `MediaPlayer` whenever a non-minimized maximized or fullscreen window covers the desktop.
+  - Static wallpapers submit **0** frames/sec when idle, and `PauseWhenCovered` automatically pauses `MediaPlayer` / decoding whenever a non-minimized maximized or fullscreen window covers the desktop.
 
-## Dependencies
+## Installation
+
+### Windows 10 / 11
+Download the latest **`ascii-wall-*-windows-x86_64-setup.exe`** installer or **`ascii-wall-*-windows-x86_64-portable.zip`** from **GitHub Releases** (bundled with `ffmpeg.exe` and `ffprobe.exe` for out-of-the-box video playback). Run `ascii-wall-studio.exe`, pick a wallpaper, and click **Apply Wallpaper** (supports Win32 `Progman`/`WorkerW` on Windows 10 and Windows 11 24H2+, DirectX 12/Vulkan, **Pause video when desktop is covered**, and optional Run-on-Startup in **Advanced (Auto)**).
+
+### Linux Dependencies (Source Build)
 
 ### Arch / CachyOS
 ```bash
@@ -97,5 +102,5 @@ systemctl --user daemon-reload && systemctl --user restart plasma-plasmashell
 ```
 
 ## Current Platform Scope
-- Primary targets: Linux Wayland (`zwlr_layer_shell_v1` compositors such as Niri and Hyprland) and KDE Plasma 6 (`kwin_wayland` + `plasmashell`).
-- X11 is supported only for local `--windowed` preview and `ascii-wall-studio`.
+- **Linux**: Primary Wayland support (`zwlr_layer_shell_v1` compositors such as Niri and Hyprland) and KDE Plasma 6 (`kwin_wayland` + `plasmashell`); X11 supported for `--windowed` preview and `ascii-wall-studio`.
+- **Windows 10 / 11**: Native `Progman` / `WorkerW` desktop background rendering behind desktop icons (DirectX 12 & Vulkan), click-through `WS_EX_TRANSPARENT`, `PauseWhenCovered` fullscreen/maximized pause, bundled `ffmpeg.exe` support, and automated `.exe` installer / `.zip` releases via GitHub Actions.

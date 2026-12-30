@@ -30,7 +30,7 @@ impl Drop for VideoStream {
     }
 }
 
-#[cfg(not(feature = "ffmpeg"))]
+#[cfg(all(not(feature = "ffmpeg"), not(target_os = "windows")))]
 impl VideoStream {
     /// Returns [`MediaError::VideoSupportDisabled`] when built without the `ffmpeg` feature.
     pub fn open(_path: &std::path::Path, _target_fps: u32) -> Result<Self, crate::error::MediaError> {
@@ -44,6 +44,204 @@ impl VideoStream {
         _start_paused: bool,
     ) -> Result<Self, crate::error::MediaError> {
         Err(crate::error::MediaError::VideoSupportDisabled)
+    }
+}
+
+#[cfg(all(not(feature = "ffmpeg"), target_os = "windows"))]
+mod cli_imp {
+    use std::io::Read;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use core_render::RgbaFrame;
+    use crossbeam_channel::{bounded, TrySendError};
+
+    use super::VideoStream;
+    use crate::error::MediaError;
+    use crate::{hide_console_window, resolve_media_tool};
+
+    fn probe_video_dimensions(path: &Path) -> Result<(u32, u32), MediaError> {
+        let mut cmd = Command::new(resolve_media_tool("ffprobe"));
+        cmd.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+        ])
+        .arg(path);
+        hide_console_window(&mut cmd);
+        let out = cmd.output().map_err(|err| {
+            MediaError::VideoDecode(format!("failed to run ffprobe.exe: {err}"))
+        })?;
+        if !out.status.success() {
+            return Err(MediaError::VideoDecode(format!(
+                "ffprobe exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let line = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let (w_s, h_s) = line.split_once('x').ok_or_else(|| {
+            MediaError::VideoDecode(format!("unexpected ffprobe dimensions '{line}'"))
+        })?;
+        let w = w_s.trim().parse::<u32>().map_err(|_| {
+            MediaError::VideoDecode(format!("invalid video width '{w_s}'"))
+        })?;
+        let h = h_s.trim().parse::<u32>().map_err(|_| {
+            MediaError::VideoDecode(format!("invalid video height '{h_s}'"))
+        })?;
+        if w == 0 || h == 0 {
+            return Err(MediaError::VideoDecode(
+                "video dimensions must be non-zero".to_string(),
+            ));
+        }
+        Ok((w, h))
+    }
+
+    impl VideoStream {
+        /// Opens a video file using bundled/PATH `ffmpeg.exe` and streams looping RGBA8 frames.
+        pub fn open(path: &Path, target_fps: u32) -> Result<Self, MediaError> {
+            Self::open_with_pause(path, target_fps, false)
+        }
+
+        /// Opens a video file, optionally pausing after emitting frame 0 until `set_paused(false)`.
+        pub fn open_with_pause(
+            path: &Path,
+            target_fps: u32,
+            start_paused: bool,
+        ) -> Result<Self, MediaError> {
+            let _ = std::fs::metadata(path)?;
+            let (width, height) = probe_video_dimensions(path)?;
+            let frame_bytes = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or(MediaError::InvalidFrame("video frame size overflow"))?;
+
+            let mut cmd = Command::new(resolve_media_tool("ffmpeg"));
+            cmd.args(["-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-i"])
+                .arg(path)
+                .args([
+                    "-vf",
+                    &format!("fps={}", target_fps.max(1)),
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            hide_console_window(&mut cmd);
+
+            let mut child = cmd.spawn().map_err(|err| {
+                MediaError::VideoDecode(format!("failed to spawn ffmpeg.exe: {err}"))
+            })?;
+            let mut stdout = child.stdout.take().ok_or_else(|| {
+                MediaError::VideoDecode("ffmpeg stdout pipe unavailable".to_string())
+            })?;
+
+            let (sender, receiver) = bounded::<RgbaFrame>(2);
+            let stop = Arc::new(AtomicBool::new(false));
+            let paused = Arc::new(AtomicBool::new(start_paused));
+            let stop_worker = Arc::clone(&stop);
+            let paused_worker = Arc::clone(&paused);
+            let frame_interval = Duration::from_secs_f64(1.0 / target_fps.max(1) as f64);
+
+            let worker = thread::Builder::new()
+                .name("media-decode-ffmpeg-cli".to_string())
+                .spawn(move || {
+                    let mut next_frame_time = Instant::now();
+                    let mut emitted_first = false;
+                    let mut buf = vec![0u8; frame_bytes];
+
+                    while !stop_worker.load(Ordering::Acquire) {
+                        if emitted_first && paused_worker.load(Ordering::Acquire) {
+                            while paused_worker.load(Ordering::Acquire)
+                                && !stop_worker.load(Ordering::Acquire)
+                            {
+                                thread::sleep(Duration::from_millis(15));
+                            }
+                            next_frame_time = Instant::now() + frame_interval;
+                            continue;
+                        }
+
+                        if stdout.read_exact(&mut buf).is_err() {
+                            break;
+                        }
+
+                        let frame = match RgbaFrame::new(width, height, buf.clone()) {
+                            Ok(f) => f,
+                            Err(_) => break,
+                        };
+
+                        if emitted_first {
+                            loop {
+                                if stop_worker.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                let now = Instant::now();
+                                if now >= next_frame_time {
+                                    if now.saturating_duration_since(next_frame_time)
+                                        > frame_interval * 2
+                                    {
+                                        next_frame_time = now + frame_interval;
+                                    } else {
+                                        next_frame_time += frame_interval;
+                                    }
+                                    break;
+                                }
+                                let rem = next_frame_time.saturating_duration_since(now);
+                                thread::sleep(rem.min(Duration::from_millis(5)));
+                            }
+                        } else {
+                            emitted_first = true;
+                            next_frame_time = Instant::now() + frame_interval;
+                        }
+
+                        let mut pending = frame;
+                        loop {
+                            if stop_worker.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match sender.try_send(pending) {
+                                Ok(()) => break,
+                                Err(TrySendError::Full(returned)) => {
+                                    pending = returned;
+                                    thread::sleep(Duration::from_millis(2));
+                                }
+                                Err(TrySendError::Disconnected(_)) => {
+                                    stop_worker.store(true, Ordering::Release);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    let _ = child.kill();
+                    let _ = child.wait();
+                })?;
+
+            Ok(Self {
+                receiver,
+                stop,
+                paused,
+                worker: Some(worker),
+            })
+        }
     }
 }
 

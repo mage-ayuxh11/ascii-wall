@@ -14,6 +14,7 @@ pub enum ApplyError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[error("failed to apply KDE Plasma wallpaper via D-Bus: {0}")]
     PlasmaDbus(String),
 
@@ -40,23 +41,37 @@ pub fn apply_wallpaper(mgr: &mut LibraryManager, item_id: &str) -> Result<String
     mgr.save_active_state(&item)?;
 
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    #[cfg(target_os = "linux")]
     if desktop.to_ascii_uppercase().contains("KDE") {
         apply_kde_plasma(mgr, &item, resolved_transition, nonce)?;
-        Ok(format!(
+        return Ok(format!(
             "Applied to KDE Plasma · {}",
             resolved_transition.label()
-        ))
-    } else {
-        apply_standalone_daemon(mgr, &item, resolved_transition)?;
+        ));
+    }
+
+    let _ = (desktop, nonce);
+    apply_standalone_daemon(mgr, &item, resolved_transition)?;
+    #[cfg(target_os = "windows")]
+    {
+        if is_windows_startup_enabled() {
+            let _ = set_windows_startup(true, mgr, Some(&item));
+        }
         Ok(format!(
-            "Applied via ascii-wall (--gpu {}, {})",
-            mgr.store.gpu_backend.cli_arg(),
+            "Applied Windows desktop wallpaper · {}",
             resolved_transition.label()
         ))
     }
+    #[cfg(not(target_os = "windows"))]
+    Ok(format!(
+        "Applied via ascii-wall (--gpu {}, {})",
+        mgr.store.gpu_backend.cli_arg(),
+        resolved_transition.label()
+    ))
 }
 
 /// Builds the KDE Plasma `evaluateScript` JS payload with properly JSON-escaped string literals.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn build_plasma_evaluate_script(
     mgr: &LibraryManager,
     item: &LibraryItem,
@@ -137,6 +152,7 @@ pub fn build_plasma_evaluate_script(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn apply_kde_plasma(
     mgr: &LibraryManager,
     item: &LibraryItem,
@@ -204,21 +220,11 @@ fn apply_kde_plasma(
     Err(ApplyError::PlasmaDbus(errors.join("; ")))
 }
 
-fn apply_standalone_daemon(
+fn build_daemon_args(
     mgr: &LibraryManager,
     item: &LibraryItem,
     resolved_transition: TransitionType,
-) -> Result<(), ApplyError> {
-    let pid_file = mgr.state_dir().join("daemon.pid");
-    if let Ok(pid_str) = fs::read_to_string(&pid_file) {
-        if let Ok(pid) = pid_str.trim().parse::<u32>() {
-            let _ = Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status();
-        }
-    }
-    let _ = Command::new("pkill").args(["-x", "ascii-wall"]).status();
-
+) -> Vec<std::ffi::OsString> {
     let cfg = item.effective_render_config(mgr.shader_path().to_path_buf());
     let mode_arg = match item.style {
         StylePreset::Mono => "mono",
@@ -228,49 +234,107 @@ fn apply_standalone_daemon(
             ColorMode::Amber => "amber",
         },
     };
+    let target_fps = mgr.store.performance_mode.target_fps();
+
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--input".into(),
+        item.source_path.as_os_str().to_os_string(),
+        "--layer".into(),
+        "background".into(),
+        "--gpu".into(),
+        mgr.store.gpu_backend.cli_arg().into(),
+        "--fps".into(),
+        target_fps.to_string().into(),
+        "--cell-size".into(),
+        cfg.cell_size.to_string().into(),
+        "--mode".into(),
+        mode_arg.into(),
+        "--contrast".into(),
+        format!("{:.3}", cfg.contrast).into(),
+        "--dark-floor".into(),
+        format!("{:.3}", cfg.dark_floor).into(),
+        "--edge-threshold".into(),
+        format!("{:.3}", cfg.edge_threshold).into(),
+        "--bg-blend".into(),
+        format!("{:.3}", cfg.effective_bg_blend()).into(),
+        "--scanlines".into(),
+        format!("{:.3}", cfg.scanline_strength).into(),
+        "--transition".into(),
+        resolved_transition.slug().into(),
+        "--transition-ms".into(),
+        item.transition_duration_ms.to_string().into(),
+        "--charset".into(),
+        cfg.charset.into(),
+        "--shader".into(),
+        mgr.shader_path().as_os_str().to_os_string(),
+    ];
+    if mgr.store.performance_mode == PerformanceMode::Eco {
+        args.push("--no-edges".into());
+    }
+    if mgr.store.pause_when_covered {
+        args.push("--pause-when-covered".into());
+    }
+    args
+}
+
+fn terminate_previous_daemon(pid_file: &Path) {
+    let saved_pid = fs::read_to_string(pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(pid) = saved_pid {
+            let mut cmd = Command::new("taskkill");
+            cmd.args(["/PID", &pid.to_string(), "/F"]);
+            hide_console(&mut cmd);
+            let _ = cmd.status();
+        }
+        let mut fallback = Command::new("taskkill");
+        fallback.args(["/IM", "ascii-wall.exe", "/F"]);
+        hide_console(&mut fallback);
+        let _ = fallback.status();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(pid) = saved_pid {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+        let _ = Command::new("pkill").args(["-x", "ascii-wall"]).status();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_console(_cmd: &mut Command) {}
+
+fn apply_standalone_daemon(
+    mgr: &LibraryManager,
+    item: &LibraryItem,
+    resolved_transition: TransitionType,
+) -> Result<(), ApplyError> {
+    let pid_file = mgr.state_dir().join("daemon.pid");
+    terminate_previous_daemon(&pid_file);
 
     let bin = find_ascii_wall_binary()?;
-    let target_fps = mgr.store.performance_mode.target_fps();
+    let args = build_daemon_args(mgr, item, resolved_transition);
     let mut cmd = Command::new(&bin);
-    cmd.arg("--input")
-        .arg(&item.source_path)
-        .args([
-            "--layer",
-            "background",
-            "--gpu",
-            mgr.store.gpu_backend.cli_arg(),
-            "--fps",
-            &target_fps.to_string(),
-            "--cell-size",
-            &cfg.cell_size.to_string(),
-            "--mode",
-            mode_arg,
-            "--contrast",
-            &format!("{:.3}", cfg.contrast),
-            "--dark-floor",
-            &format!("{:.3}", cfg.dark_floor),
-            "--edge-threshold",
-            &format!("{:.3}", cfg.edge_threshold),
-            "--bg-blend",
-            &format!("{:.3}", cfg.effective_bg_blend()),
-            "--scanlines",
-            &format!("{:.3}", cfg.scanline_strength),
-            "--transition",
-            resolved_transition.slug(),
-            "--transition-ms",
-            &item.transition_duration_ms.to_string(),
-            "--charset",
-            &cfg.charset,
-            "--shader",
-        ])
-        .arg(mgr.shader_path());
-    if mgr.store.performance_mode == PerformanceMode::Eco {
-        cmd.arg("--no-edges");
-    }
-    let child = cmd
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut cmd);
+
+    let child = cmd
         .spawn()
         .map_err(|err| ApplyError::DaemonLaunch(format!("{}: {err}", bin.display())))?;
 
@@ -279,19 +343,74 @@ fn apply_standalone_daemon(
 }
 
 fn find_ascii_wall_binary() -> Result<PathBuf, ApplyError> {
+    let bin_name = if cfg!(target_os = "windows") {
+        "ascii-wall.exe"
+    } else {
+        "ascii-wall"
+    };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("ascii-wall");
+            let sibling = dir.join(bin_name);
             if sibling.exists() {
                 return Ok(sibling);
             }
         }
     }
-    let rel_release = Path::new("target/release/ascii-wall");
+    let rel_release = Path::new("target/release").join(bin_name);
     if rel_release.exists() {
-        return Ok(rel_release.to_path_buf());
+        return Ok(rel_release);
     }
-    Ok(PathBuf::from("ascii-wall"))
+    Ok(PathBuf::from(bin_name))
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_windows_startup_enabled() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") else {
+        return false;
+    };
+    let val: Result<String, _> = key.get_value("AsciiWall");
+    val.is_ok()
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_windows_startup(
+    enabled: bool,
+    mgr: &LibraryManager,
+    item: Option<&LibraryItem>,
+) -> Result<(), ApplyError> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu.create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")?;
+    if !enabled {
+        let _ = key.delete_value("AsciiWall");
+        return Ok(());
+    }
+
+    let Some(item) = item else {
+        return Ok(());
+    };
+    let bin = find_ascii_wall_binary()?;
+    let args = build_daemon_args(mgr, item, item.transition_type.resolve_random(1));
+    let mut parts = vec![quote_windows_arg(&bin.to_string_lossy())];
+    for arg in args {
+        parts.push(quote_windows_arg(&arg.to_string_lossy()));
+    }
+    key.set_value("AsciiWall", &parts.join(" "))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn quote_windows_arg(s: &str) -> String {
+    if !s.contains([' ', '\t', '"']) {
+        return s.to_string();
+    }
+    let escaped = s.replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }
 
 #[cfg(test)]

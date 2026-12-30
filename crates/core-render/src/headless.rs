@@ -122,6 +122,14 @@ pub fn render_headless_rgba(
 }
 
 pub(crate) fn request_headless_adapter() -> Result<wgpu::Adapter, RenderError> {
+    #[cfg(target_os = "windows")]
+    let attempts = [
+        (wgpu::Backends::PRIMARY, false),
+        (wgpu::Backends::VULKAN, false),
+        (wgpu::Backends::PRIMARY, true),
+        (wgpu::Backends::VULKAN, true),
+    ];
+    #[cfg(not(target_os = "windows"))]
     let attempts = [
         (wgpu::Backends::VULKAN, false),
         (wgpu::Backends::VULKAN, true),

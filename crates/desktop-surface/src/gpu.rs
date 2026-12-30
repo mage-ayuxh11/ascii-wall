@@ -6,10 +6,17 @@ use media_decode::MediaSource;
 
 use crate::error::SurfaceError;
 
-/// Creates the `wgpu::Instance` preferring the Vulkan backend.
+/// Creates the `wgpu::Instance` preferring Vulkan on Linux and DX12/Vulkan on Windows.
 pub(crate) fn create_wgpu_instance() -> wgpu::Instance {
+    #[cfg(target_os = "linux")]
+    let backends = wgpu::Backends::VULKAN;
+    #[cfg(target_os = "windows")]
+    let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let backends = wgpu::Backends::PRIMARY;
+
     wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     })
 }

@@ -2,11 +2,49 @@ pub mod error;
 pub mod image_decode;
 pub mod video;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub use core_render::RgbaFrame;
 pub use error::MediaError;
 pub use video::VideoStream;
+
+/// Resolves an external media CLI helper (`ffmpeg` / `ffprobe`) by checking the executable's
+/// own directory first (bundled portable / installer layout), then falling back to `PATH`.
+pub fn resolve_media_tool(tool_name: &str) -> PathBuf {
+    let exe_name = if cfg!(target_os = "windows") {
+        format!("{tool_name}.exe")
+    } else {
+        tool_name.to_string()
+    };
+
+    if let Ok(current_exe) = std::env::current_exe() {
+        if let Some(dir) = current_exe.parent() {
+            let direct = dir.join(&exe_name);
+            if direct.is_file() {
+                return direct;
+            }
+            let nested = dir.join("bin").join(&exe_name);
+            if nested.is_file() {
+                return nested;
+            }
+        }
+    }
+
+    PathBuf::from(exe_name)
+}
+
+/// Applies `CREATE_NO_WINDOW` on Windows when spawning helper CLI tools (`ffmpeg.exe`/`ffprobe.exe`).
+#[cfg(target_os = "windows")]
+pub fn hide_console_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+/// No-op on non-Windows platforms.
+#[cfg(not(target_os = "windows"))]
+pub fn hide_console_window(_cmd: &mut Command) {}
 
 /// Decoded media input ready for upload or streaming to the GPU renderer.
 pub enum MediaSource {
@@ -59,7 +97,7 @@ pub fn open_media_with_pause(
             image_decode::decode_image(path).map(MediaSource::Static)
         }
         "mp4" | "mkv" | "webm" | "mov" | "avi" => {
-            if cfg!(not(feature = "ffmpeg")) {
+            if cfg!(all(not(feature = "ffmpeg"), not(target_os = "windows"))) {
                 return Err(MediaError::VideoSupportDisabled);
             }
             VideoStream::open_with_pause(path, target_fps, start_paused).map(MediaSource::Video)
@@ -149,7 +187,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "ffmpeg"))]
+    #[cfg(all(not(feature = "ffmpeg"), not(target_os = "windows")))]
     #[test]
     fn video_extension_without_ffmpeg_feature_returns_disabled_error() {
         let path = unique_temp_path("clip.mp4");
@@ -158,5 +196,16 @@ mod tests {
             Err(err) => err,
         };
         assert!(matches!(err, MediaError::VideoSupportDisabled));
+    }
+
+    #[test]
+    fn resolve_media_tool_falls_back_to_tool_name() {
+        let resolved = resolve_media_tool("definitely_nonexistent_ffmpeg_tool");
+        let expected = if cfg!(target_os = "windows") {
+            "definitely_nonexistent_ffmpeg_tool.exe"
+        } else {
+            "definitely_nonexistent_ffmpeg_tool"
+        };
+        assert_eq!(resolved, PathBuf::from(expected));
     }
 }

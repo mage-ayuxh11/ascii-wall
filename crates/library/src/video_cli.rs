@@ -2,6 +2,7 @@ use std::path::Path;
 use std::process::Command;
 
 use core_render::RgbaFrame;
+use media_decode::{hide_console_window, resolve_media_tool};
 
 use crate::error::LibraryError;
 
@@ -27,18 +28,18 @@ pub fn sample_video_frames_cli(path: &Path) -> Result<Vec<RgbaFrame>, LibraryErr
 }
 
 fn probe_duration_secs(path: &Path) -> Option<f64> {
-    let out = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(path)
-        .output()
-        .ok()?;
+    let mut cmd = Command::new(resolve_media_tool("ffprobe"));
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+    ])
+    .arg(path);
+    hide_console_window(&mut cmd);
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -48,19 +49,12 @@ fn probe_duration_secs(path: &Path) -> Option<f64> {
 
 pub fn extract_frame_at(path: &Path, timestamp_secs: f64) -> Result<RgbaFrame, LibraryError> {
     let ts_str = format!("{timestamp_secs:.3}");
-    let out = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            &ts_str,
-            "-i",
-        ])
+    let mut cmd = Command::new(resolve_media_tool("ffmpeg"));
+    cmd.args(["-hide_banner", "-loglevel", "error", "-ss", &ts_str, "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
-        .output()
-        .map_err(|err| LibraryError::VideoCli {
+        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+    hide_console_window(&mut cmd);
+    let out = cmd.output().map_err(|err| LibraryError::VideoCli {
             path: path.to_path_buf(),
             message: format!("failed to spawn ffmpeg CLI: {err}"),
         })?;

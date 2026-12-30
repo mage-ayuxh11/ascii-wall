@@ -14,5 +14,8 @@ serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["dx12"] }
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

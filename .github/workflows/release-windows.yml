@@ -1,0 +1,121 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Version tag label for artifact filenames (e.g. v0.2.0)'
+        required: false
+        default: 'v0.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Installer & Portable ZIP
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "${{ inputs.version_tag }}"
+            if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v0.2.0" }
+          }
+          $ver = $tag.TrimStart("v")
+          echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          echo "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release -p studio -p cli
+
+      - name: Stage portable bundle & download FFmpeg essentials
+        shell: pwsh
+        run: |
+          $stage = "dist\ascii-wall"
+          New-Item -ItemType Directory -Force -Path "$stage\shaders" | Out-Null
+          Copy-Item "target\release\ascii-wall-studio.exe" "$stage\ascii-wall-studio.exe"
+          Copy-Item "target\release\ascii-wall.exe" "$stage\ascii-wall.exe"
+          Copy-Item "shaders\ascii.wgsl" "$stage\shaders\ascii.wgsl"
+          Copy-Item "README.md" "$stage\README.md"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+
+          $ffZip = "$env:RUNNER_TEMP\ffmpeg-essentials.zip"
+          $ffExtract = "$env:RUNNER_TEMP\ffmpeg-extract"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffZip
+          Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
+          $ffmpegExe = Get-ChildItem -Path $ffExtract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path $ffExtract -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+          if (-not $ffmpegExe -or -not $ffprobeExe) {
+            throw "Failed to locate ffmpeg.exe or ffprobe.exe in downloaded archive"
+          }
+          Copy-Item $ffmpegExe.FullName "$stage\ffmpeg.exe"
+          Copy-Item $ffprobeExe.FullName "$stage\ffprobe.exe"
+
+      - name: Generate multi-resolution Windows ICO from PNG
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python -c "from PIL import Image; img = Image.open('packaging/icons/ascii-wall.png').convert('RGBA'); img.save('dist/ascii-wall/ascii-wall.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
+
+      - name: Package portable ZIP archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "out" | Out-Null
+          $zipPath = "out/ascii-wall-${{ steps.meta.outputs.tag }}-windows-x86_64-portable.zip"
+          Compress-Archive -Path "dist\ascii-wall\*" -DestinationPath $zipPath -Force
+
+      - name: Build NSIS installer EXE
+        shell: pwsh
+        run: |
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            $defaultPath = "C:\Program Files (x86)\NSIS\makensis.exe"
+            if (Test-Path $defaultPath) {
+              $makensis = Get-Command $defaultPath
+            } else {
+              choco install nsis -y --no-progress
+              $makensis = Get-Command "C:\Program Files (x86)\NSIS\makensis.exe"
+            }
+          }
+          $setupOut = "$PWD\out\ascii-wall-${{ steps.meta.outputs.tag }}-windows-x86_64-setup.exe"
+          & $makensis.Source `
+            "/DAPP_VERSION=${{ steps.meta.outputs.version }}" `
+            "/DSTAGING_DIR=$PWD\dist\ascii-wall" `
+            "/DOUTFILE=$setupOut" `
+            "packaging\windows\installer.nsi"
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ascii-wall-windows-${{ steps.meta.outputs.tag }}
+          path: out/*
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
