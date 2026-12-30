@@ -1,7 +1,4 @@
 
-
-Uploading ascii-wall-demo.mp4…
-
 <p align="center">
   <img src="packaging/icons/ascii-wall.svg" width="128" alt="ASCII Wall Studio logo" />
 </p>
