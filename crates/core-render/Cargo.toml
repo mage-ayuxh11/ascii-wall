@@ -1,0 +1,18 @@
+[package]
+name = "core-render"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+fontdue = "0.9"
+log = "0.4"
+notify = "8.2"
+pollster = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

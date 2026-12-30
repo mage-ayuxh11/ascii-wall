@@ -1,0 +1,16 @@
+[package]
+name = "library"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+core-render = { path = "../core-render" }
+dirs = "6.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+log = "0.4"
+media-decode = { path = "../media-decode" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"

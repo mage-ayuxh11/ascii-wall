@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-render",
+    "crates/media-decode",
+    "crates/desktop-surface",
+    "crates/cli",
+    "crates/library",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3

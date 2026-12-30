@@ -1,0 +1,22 @@
+[package]
+name = "desktop-surface"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["windowed"]
+windowed = ["dep:winit"]
+
+[dependencies]
+core-render = { path = "../core-render" }
+libc = "0.2"
+log = "0.4"
+media-decode = { path = "../media-decode" }
+pollster = "1.0"
+raw-window-handle = "0.6"
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+thiserror = "2.0"
+wayland-client = { version = "0.31", features = ["system"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
+winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }

@@ -1,0 +1,9 @@
+/target/
+/output_check.png
+/atlas_check.png
+/portrait_check.png
+*.log
+*.swp
+.env
+.DS_Store
+Thumbs.db

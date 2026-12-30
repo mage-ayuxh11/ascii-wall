@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "ascii-wall"
+            }
+        ],
+        "Description": "GPU-accelerated ASCII art wallpaper for images and looping video",
+        "Icon": "preferences-desktop-wallpaper",
+        "Id": "local.ascii.wall",
+        "License": "MIT",
+        "Name": "ASCII Wall",
+        "Version": "1.0"
+    },
+    "X-KDE-ParentApp": "org.kde.plasmashell"
+}

@@ -1,0 +1,174 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+Kirigami.FormLayout {
+    id: root
+    twinFormLayouts: parentLayout
+
+    property alias cfg_InputPath: inputField.text
+    property alias cfg_CellWidth: cellWidthSpin.value
+    property alias cfg_CellHeight: cellHeightSpin.value
+    property alias cfg_ColorMode: modeCombo.currentIndex
+    property alias cfg_Contrast: contrastSlider.value
+    property alias cfg_Scanlines: scanlineSlider.value
+    property alias cfg_DarkFloor: darkFloorSlider.value
+    property alias cfg_EdgeThreshold: edgeThresholdSlider.value
+    property alias cfg_BgBlend: bgBlendSlider.value
+    property alias cfg_Charset: charsetField.text
+
+    property alias formLayout: root
+
+    FileDialog {
+        id: fileDialog
+        title: "Select Wallpaper Image or Video"
+        nameFilters: [
+            "Media files (*.png *.jpg *.jpeg *.webp *.gif *.mp4 *.mkv *.webm *.mov)",
+            "Images (*.png *.jpg *.jpeg *.webp *.gif)",
+            "Videos (*.mp4 *.mkv *.webm *.mov)",
+            "All files (*)"
+        ]
+        onAccepted: {
+            const url = selectedFile.toString()
+            inputField.text = url.startsWith("file://") ? url.slice(7) : url
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Input File:"
+        Layout.fillWidth: true
+
+        QQC2.TextField {
+            id: inputField
+            Layout.fillWidth: true
+            placeholderText: "/path/to/image.png or video.mp4"
+        }
+
+        QQC2.Button {
+            text: "Browse…"
+            icon.name: "document-open"
+            onClicked: fileDialog.open()
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Cell Size (WxH):"
+
+        QQC2.SpinBox {
+            id: cellWidthSpin
+            from: 4
+            to: 32
+        }
+
+        QQC2.Label {
+            text: "×"
+        }
+
+        QQC2.SpinBox {
+            id: cellHeightSpin
+            from: 8
+            to: 64
+        }
+    }
+
+    QQC2.ComboBox {
+        id: modeCombo
+        Kirigami.FormData.label: "Mode:"
+        model: ["truecolor", "matrix", "amber"]
+        onActivated: function(idx) {
+            if (idx === 0 && bgBlendSlider.value === 0.0) {
+                bgBlendSlider.value = 0.08
+            } else if (idx !== 0 && Math.abs(bgBlendSlider.value - 0.08) < 0.001) {
+                bgBlendSlider.value = 0.0
+            }
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Contrast:"
+
+        QQC2.Slider {
+            id: contrastSlider
+            from: 0.5
+            to: 2.5
+            stepSize: 0.05
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+        }
+
+        QQC2.Label {
+            text: contrastSlider.value.toFixed(2)
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Dark Floor:"
+
+        QQC2.Slider {
+            id: darkFloorSlider
+            from: 0.0
+            to: 0.30
+            stepSize: 0.01
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+        }
+
+        QQC2.Label {
+            text: darkFloorSlider.value.toFixed(2)
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "BG Blend:"
+
+        QQC2.Slider {
+            id: bgBlendSlider
+            from: 0.0
+            to: 0.50
+            stepSize: 0.01
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+        }
+
+        QQC2.Label {
+            text: bgBlendSlider.value.toFixed(2)
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Scanlines:"
+
+        QQC2.Slider {
+            id: scanlineSlider
+            from: 0.0
+            to: 0.50
+            stepSize: 0.02
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+        }
+
+        QQC2.Label {
+            text: scanlineSlider.value.toFixed(2)
+        }
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: "Edge Threshold:"
+
+        QQC2.Slider {
+            id: edgeThresholdSlider
+            from: 0.10
+            to: 1.00
+            stepSize: 0.02
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 10
+        }
+
+        QQC2.Label {
+            text: edgeThresholdSlider.value.toFixed(2)
+        }
+    }
+
+    QQC2.TextField {
+        id: charsetField
+        Kirigami.FormData.label: "Charset:"
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+    }
+}
