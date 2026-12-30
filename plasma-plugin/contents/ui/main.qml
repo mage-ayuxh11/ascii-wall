@@ -53,6 +53,9 @@ WallpaperItem {
     readonly property bool useCustomAtlas: activeCharset !== " .',:;clodxkO0KXN%@"
     readonly property int colorModeInt: root.configuration.ColorMode
     readonly property int transitionNonce: root.configuration.TransitionNonce || 0
+    readonly property bool pauseWhenCovered: root.configuration.PauseWhenCovered !== undefined
+        ? Boolean(root.configuration.PauseWhenCovered)
+        : true
 
     readonly property color effectiveBgColor: {
         if (colorModeInt === 1)
@@ -74,6 +77,77 @@ WallpaperItem {
 
     accentColor: colorModeInt === 0 ? effectiveBgColor : effectiveTintColor
 
+    // Auto-pause cover detection (loaded dynamically so missing org.kde.taskmanager never errors).
+    property var coverWatcher: null
+    readonly property bool desktopCovered: (coverWatcher && coverWatcher.covered) || false
+    readonly property bool shouldPauseForCover: root.pauseWhenCovered && root.desktopCovered
+
+    function initCoverWatcher() {
+        try {
+            const qml = `import QtQuick
+import org.kde.taskmanager as TaskManager
+Item {
+    id: watcher
+    property bool covered: false
+    property var hostRoot: null
+    TaskManager.VirtualDesktopInfo { id: vdi }
+    TaskManager.ActivityInfo { id: ai }
+    TaskManager.TasksModel {
+        id: tasksModel
+        filterByCurrentVirtualDesktop: true
+        filterByActivity: true
+        filterByScreen: Boolean(hostRoot && hostRoot.screenGeometry !== undefined)
+        filterHidden: true
+        filterMinimized: true
+        screenGeometry: (hostRoot && hostRoot.screenGeometry !== undefined)
+            ? hostRoot.screenGeometry
+            : Qt.rect(0, 0, Math.max(1, hostRoot ? hostRoot.width : 1920), Math.max(1, hostRoot ? hostRoot.height : 1080))
+        virtualDesktop: vdi.currentDesktop
+        activity: ai.currentActivity
+        groupMode: TaskManager.TasksModel.GroupDisabled
+        onCountChanged: watcher.evaluate()
+        onDataChanged: watcher.evaluate()
+        onModelReset: watcher.evaluate()
+        onRowsInserted: watcher.evaluate()
+        onRowsRemoved: watcher.evaluate()
+    }
+    function evaluate() {
+        if (!hostRoot || !hostRoot.pauseWhenCovered) {
+            covered = false
+            return
+        }
+        for (let i = 0; i < tasksModel.count; i++) {
+            const idx = tasksModel.index(i, 0)
+            const isWin = tasksModel.data(idx, TaskManager.AbstractTasksModel.IsWindow)
+            const isMin = tasksModel.data(idx, TaskManager.AbstractTasksModel.IsMinimized)
+            const isMax = tasksModel.data(idx, TaskManager.AbstractTasksModel.IsMaximized)
+            const isFs = tasksModel.data(idx, TaskManager.AbstractTasksModel.IsFullScreen)
+            if (isWin && !isMin && (isMax || isFs)) {
+                covered = true
+                return
+            }
+        }
+        covered = false
+    }
+}`
+            const obj = Qt.createQmlObject(qml, root, "CoverWatcher")
+            if (obj) {
+                obj.hostRoot = root
+                obj.evaluate()
+                coverWatcher = obj
+            }
+        } catch (e) {
+            coverWatcher = null
+        }
+    }
+
+    onPauseWhenCoveredChanged: {
+        if (coverWatcher)
+            coverWatcher.evaluate()
+        syncVideoPlayback()
+    }
+    onShouldPauseForCoverChanged: syncVideoPlayback()
+
     // Transition engine state.
     property bool initialized: false
     property bool transitionActive: false
@@ -90,6 +164,29 @@ WallpaperItem {
         return inputUrl + "|" + colorModeInt + "|" + transitionNonce
     }
 
+    function syncVideoPlayback() {
+        if (!isVideo || inputUrl.length === 0) {
+            mediaPlayer.stop()
+            return
+        }
+        if (transitionActive || waitingForPoster) {
+            mediaPlayer.pause()
+            mediaPlayer.position = 0
+            return
+        }
+        if (shouldPauseForCover) {
+            mediaPlayer.pause()
+            return
+        }
+        mediaPlayer.play()
+    }
+
+    function refreshStaticSnapshot() {
+        if (root.inputUrl.length > 0) {
+            sourceTex.scheduleUpdate()
+        }
+    }
+
     function beginTransition(playFromScratch) {
         if (!initialized || inputUrl.length === 0)
             return
@@ -103,13 +200,10 @@ WallpaperItem {
             activeTransitionId = tid
             transitionActive = true
             transitionProgress = 0.0
+            prevSourceTex.scheduleUpdate()
+            sourceTex.scheduleUpdate()
+            syncVideoPlayback()
 
-            if (isVideo) {
-                mediaPlayer.pause()
-                mediaPlayer.position = 0
-            }
-
-            const posterNeedsLoad = posterUrl.length > 0 && videoPosterImage.status !== Image.Ready && staticImage.status !== Image.Ready
             if (isVideo && posterUrl.length > 0 && videoPosterImage.status !== Image.Ready) {
                 waitingForPoster = true
             } else if (!isVideo && staticImage.status !== Image.Ready && inputUrl.length > 0) {
@@ -133,11 +227,8 @@ WallpaperItem {
         prevDisplayUrl = ""
         settledDisplayUrl = currentDisplayUrl
         settledColorModeInt = colorModeInt
-        if (isVideo && inputUrl.length > 0) {
-            mediaPlayer.play()
-        } else {
-            mediaPlayer.stop()
-        }
+        refreshStaticSnapshot()
+        syncVideoPlayback()
     }
 
     function maybeTriggerFromConfig() {
@@ -154,18 +245,21 @@ WallpaperItem {
     }
 
     onInputUrlChanged: scheduleTriggerCheck()
-    onColorModeIntChanged: scheduleTriggerCheck()
+    onColorModeIntChanged: {
+        scheduleTriggerCheck()
+        Qt.callLater(refreshStaticSnapshot)
+    }
     onPosterUrlChanged: scheduleTriggerCheck()
     onTransitionNonceChanged: scheduleTriggerCheck()
 
     Component.onCompleted: {
+        initCoverWatcher()
         lastTriggerKey = currentTriggerKey()
         settledDisplayUrl = currentDisplayUrl
         settledColorModeInt = colorModeInt
         initialized = true
-        if (isVideo && inputUrl.length > 0) {
-            mediaPlayer.play()
-        }
+        Qt.callLater(refreshStaticSnapshot)
+        syncVideoPlayback()
     }
 
     NumberAnimation {
@@ -227,10 +321,13 @@ WallpaperItem {
             smooth: true
             fillMode: Image.Stretch
             onStatusChanged: {
-                if (root.waitingForPoster && !root.isVideo && status === Image.Ready) {
-                    root.waitingForPoster = false
-                    transitionAnim.duration = Math.max(100, root.configuration.TransitionDurationMs || 1100)
-                    transitionAnim.restart()
+                if (status === Image.Ready) {
+                    Qt.callLater(root.refreshStaticSnapshot)
+                    if (root.waitingForPoster && !root.isVideo) {
+                        root.waitingForPoster = false
+                        transitionAnim.duration = Math.max(100, root.configuration.TransitionDurationMs || 1100)
+                        transitionAnim.restart()
+                    }
                 }
             }
         }
@@ -240,14 +337,7 @@ WallpaperItem {
             source: (root.isVideo && root.inputUrl.length > 0) ? root.inputUrl : ""
             loops: MediaPlayer.Infinite
             videoOutput: mediaVideoOutput
-            onSourceChanged: {
-                if (!root.isVideo || root.inputUrl.length === 0) {
-                    stop()
-                } else if (root.transitionActive || root.waitingForPoster) {
-                    pause()
-                    position = 0
-                }
-            }
+            onSourceChanged: root.syncVideoPlayback()
         }
 
         VideoOutput {
@@ -268,20 +358,25 @@ WallpaperItem {
             smooth: true
             fillMode: Image.Stretch
             onStatusChanged: {
-                if (root.waitingForPoster && root.isVideo && status === Image.Ready) {
-                    root.waitingForPoster = false
-                    transitionAnim.duration = Math.max(100, root.configuration.TransitionDurationMs || 1100)
-                    transitionAnim.restart()
+                if (status === Image.Ready) {
+                    Qt.callLater(root.refreshStaticSnapshot)
+                    if (root.waitingForPoster && root.isVideo) {
+                        root.waitingForPoster = false
+                        transitionAnim.duration = Math.max(100, root.configuration.TransitionDurationMs || 1100)
+                        transitionAnim.restart()
+                    }
                 }
             }
         }
     }
 
+    // Live updates ONLY while a video is actively playing unpaused or during an active transition,
+    // so static wallpapers & covered desktops submit 0 GPU frames/sec.
     ShaderEffectSource {
         id: sourceTex
         sourceItem: mediaContainer
         hideSource: true
-        live: true
+        live: root.transitionActive || (root.isVideo && !root.shouldPauseForCover)
         smooth: true
         recursive: false
     }

@@ -62,5 +62,9 @@
       <label>Monotonic counter incremented on every Studio Apply</label>
       <default>0</default>
     </entry>
+    <entry name="PauseWhenCovered" type="Bool">
+      <label>Pause looping video when a maximized or fullscreen window covers this desktop</label>
+      <default>true</default>
+    </entry>
   </group>
 </kcfg>

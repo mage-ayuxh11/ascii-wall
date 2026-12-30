@@ -9,6 +9,10 @@ fn default_transition_ms() -> u32 {
     1100
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Media category stored in the library.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -180,6 +184,8 @@ pub struct LibraryStore {
     pub version: u32,
     #[serde(default)]
     pub gpu_backend: GpuBackend,
+    #[serde(default = "default_true")]
+    pub pause_when_covered: bool,
     #[serde(default)]
     pub transition_nonce: u64,
     pub items: Vec<LibraryItem>,
@@ -190,6 +196,7 @@ impl Default for LibraryStore {
         Self {
             version: LIBRARY_SCHEMA_VERSION,
             gpu_backend: GpuBackend::Auto,
+            pause_when_covered: true,
             transition_nonce: 0,
             items: Vec::new(),
         }
@@ -212,6 +219,8 @@ pub struct ActiveWallpaperState {
     pub charset: String,
     #[serde(default)]
     pub gpu_backend: GpuBackend,
+    #[serde(default = "default_true")]
+    pub pause_when_covered: bool,
     #[serde(default)]
     pub transition_type: TransitionType,
     #[serde(default = "default_transition_ms")]

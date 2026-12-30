@@ -193,7 +193,7 @@ impl ApplicationHandler for WindowedApp {
             if state.renderer.poll_shader_reload() {
                 state.window.request_redraw();
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(250)));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_secs(1)));
         }
     }
 }

@@ -317,6 +317,7 @@ impl LibraryManager {
             scanlines: cfg.scanline_strength,
             charset: cfg.charset,
             gpu_backend: self.store.gpu_backend,
+            pause_when_covered: self.store.pause_when_covered,
             transition_type: item.transition_type,
             transition_duration_ms: item.transition_duration_ms,
             transition_poster_path: item.thumb_poster_path.clone(),

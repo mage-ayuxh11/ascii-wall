@@ -108,6 +108,7 @@ pub fn build_plasma_evaluate_script(
             "    d.writeConfig(\"TransitionDurationMs\", {transition_ms});\n",
             "    d.writeConfig(\"TransitionPosterPath\", {poster});\n",
             "    d.writeConfig(\"TransitionNonce\", {nonce});\n",
+            "    d.writeConfig(\"PauseWhenCovered\", {pause_covered});\n",
             "    d.reloadConfig();\n",
             "}}"
         ),
@@ -125,6 +126,7 @@ pub fn build_plasma_evaluate_script(
         transition_ms = item.transition_duration_ms,
         poster = poster_json,
         nonce = nonce,
+        pause_covered = mgr.store.pause_when_covered,
     )
 }
 
@@ -329,6 +331,7 @@ mod tests {
         assert!(script.contains("d.writeConfig(\"TransitionType\", \"ascii_cascade\");"));
         assert!(script.contains("d.writeConfig(\"TransitionDurationMs\", 1100);"));
         assert!(script.contains("d.writeConfig(\"TransitionNonce\", 7);"));
+        assert!(script.contains("d.writeConfig(\"PauseWhenCovered\", true);"));
         assert!(!script.contains("\"\"/tmp"));
         assert_eq!(GpuBackend::Auto.cli_arg(), "auto");
 

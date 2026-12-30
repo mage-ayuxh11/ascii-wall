@@ -284,7 +284,8 @@ pub fn run_wayland_wallpaper(
     let base_interval = if is_video {
         Duration::from_secs_f64(1.0 / fps.max(1) as f64)
     } else {
-        Duration::from_millis(250)
+        // Static images submit 0 GPU frames when idle; wake at 1 Hz only to check shader hot-reload.
+        Duration::from_secs(1)
     };
     let transition_interval = Duration::from_millis(16);
 

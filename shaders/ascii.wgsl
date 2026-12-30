@@ -130,26 +130,29 @@ fn eval_cell(
     let avg_srgb = linear_to_srgb(avg_lin);
     let raw_luma = srgb_luma(avg_srgb);
 
-    // 3x3 Sobel edge pass in perceptual sRGB space.
-    let l00 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(-step_uv.x, -step_uv.y));
-    let l10 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(0.0, -step_uv.y));
-    let l20 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(step_uv.x, -step_uv.y));
-    let l01 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(-step_uv.x, 0.0));
-    let l21 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(step_uv.x, 0.0));
-    let l02 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(-step_uv.x, step_uv.y));
-    let l12 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(0.0, step_uv.y));
-    let l22 = sample_tex_luma(use_prev, cell_uv + vec2<f32>(step_uv.x, step_uv.y));
+    // Fast 4-tap cross gradient (N/S/E/W); skip entirely when edge overrides are disabled.
+    var gx = 0.0;
+    var gy = 0.0;
+    var edge_mag = 0.0;
+    var is_edge = false;
 
-    let gx = (-l00 + l20) + 2.0 * (-l01 + l21) + (-l02 + l22);
-    let gy = (-l00 - 2.0 * l10 - l20) + (l02 + 2.0 * l12 + l22);
-    let edge_mag = sqrt(gx * gx + gy * gy) * 0.22222222;
+    if u.edge_threshold < 0.99 {
+        let l_n = sample_tex_luma(use_prev, cell_uv + vec2<f32>(0.0, -step_uv.y));
+        let l_s = sample_tex_luma(use_prev, cell_uv + vec2<f32>(0.0,  step_uv.y));
+        let l_w = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x, 0.0));
+        let l_e = sample_tex_luma(use_prev, cell_uv + vec2( step_uv.x, 0.0));
 
-    let min_n = min(min(min(l00, l10), min(l20, l01)), min(min(l21, l02), min(l12, l22)));
-    let max_n = max(max(max(l00, l10), max(l20, l01)), max(max(l21, l02), max(l12, l22)));
-    let local_span = max_n - min_n;
-    let is_edge = edge_mag >= u.edge_threshold
-        && local_span > (u.edge_threshold * 0.85)
-        && (raw_luma < 0.80 || edge_mag > max(u.edge_threshold * 1.45, 0.52));
+        gx = l_e - l_w;
+        gy = l_s - l_n;
+        edge_mag = min(sqrt(gx * gx + gy * gy) * 0.85, 1.0);
+
+        let min_n = min(min(l_n, l_s), min(l_w, l_e));
+        let max_n = max(max(l_n, l_s), max(l_w, l_e));
+        let local_span = max_n - min_n;
+        is_edge = edge_mag >= u.edge_threshold
+            && local_span > (u.edge_threshold * 0.85)
+            && (raw_luma < 0.80 || edge_mag > max(u.edge_threshold * 1.45, 0.52));
+    }
 
     if raw_luma < u.dark_floor && !is_edge {
         return CellEval(0.0, u.bg_color.rgb, u.bg_color.rgb, raw_luma, 1.0);
@@ -201,7 +204,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
 
     // Fast path when idle or transition is None: sample only incoming media_tex.
     let p = clamp(u.transition_progress, 0.0, 1.0);
-    if u.transition_type == 0u || p >= 0.9999 {
+    if u.transition_type == 0u || p >= 0.999 {
         let next_c = eval_cell(false, u.media_resolution, screen_uv, vec2<f32>(0.0), u.color_mode);
         if next_c.is_blank > 0.5 {
             return vec4<f32>(u.bg_color.rgb * scanline, 1.0);

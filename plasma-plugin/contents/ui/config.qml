@@ -24,6 +24,7 @@ Kirigami.FormLayout {
     property alias cfg_Charset: charsetField.text
     property string cfg_TransitionType: "ascii_cascade"
     property alias cfg_TransitionDurationMs: transitionDurSpin.value
+    property alias cfg_PauseWhenCovered: pauseCoveredCheck.checked
 
     property alias formLayout: root
 
@@ -144,6 +145,12 @@ Kirigami.FormLayout {
         QQC2.Label {
             text: "ms"
         }
+    }
+
+    QQC2.CheckBox {
+        id: pauseCoveredCheck
+        Kirigami.FormData.label: "Power Saver:"
+        text: "Pause video when desktop is covered"
     }
 
     QQC2.ToolButton {

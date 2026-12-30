@@ -121,25 +121,29 @@ CellEval eval_cell(
     vec3 avg_srgb = sample_tex_avg_srgb(use_prev, cell_uv, step_uv);
     float raw_luma = srgb_luma(avg_srgb);
 
-    float l00 = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x, -step_uv.y));
-    float l10 = sample_tex_luma(use_prev, cell_uv + vec2(0.0,        -step_uv.y));
-    float l20 = sample_tex_luma(use_prev, cell_uv + vec2( step_uv.x, -step_uv.y));
-    float l01 = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x,  0.0));
-    float l21 = sample_tex_luma(use_prev, cell_uv + vec2( step_uv.x,  0.0));
-    float l02 = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x,  step_uv.y));
-    float l12 = sample_tex_luma(use_prev, cell_uv + vec2(0.0,         step_uv.y));
-    float l22 = sample_tex_luma(use_prev, cell_uv + vec2( step_uv.x,  step_uv.y));
+    // Fast 4-tap cross gradient (N/S/E/W); skip entirely when edge overrides are disabled.
+    float gx = 0.0;
+    float gy = 0.0;
+    float edge_mag = 0.0;
+    bool is_edge = false;
 
-    float gx = (-l00 + l20) + 2.0 * (-l01 + l21) + (-l02 + l22);
-    float gy = (-l00 - 2.0 * l10 - l20) + (l02 + 2.0 * l12 + l22);
-    float edge_mag = sqrt(gx * gx + gy * gy) * 0.22222222;
+    if (uEdgeThreshold < 0.99) {
+        float l_n = sample_tex_luma(use_prev, cell_uv + vec2(0.0, -step_uv.y));
+        float l_s = sample_tex_luma(use_prev, cell_uv + vec2(0.0,  step_uv.y));
+        float l_w = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x, 0.0));
+        float l_e = sample_tex_luma(use_prev, cell_uv + vec2( step_uv.x, 0.0));
 
-    float min_n = min(min(min(l00, l10), min(l20, l01)), min(min(l21, l02), min(l12, l22)));
-    float max_n = max(max(max(l00, l10), max(l20, l01)), max(max(l21, l02), max(l12, l22)));
-    float local_span = max_n - min_n;
-    bool is_edge = (edge_mag >= uEdgeThreshold)
-        && (local_span > uEdgeThreshold * 0.85)
-        && (raw_luma < 0.80 || edge_mag > max(uEdgeThreshold * 1.45, 0.52));
+        gx = l_e - l_w;
+        gy = l_s - l_n;
+        edge_mag = min(sqrt(gx * gx + gy * gy) * 0.85, 1.0);
+
+        float min_n = min(min(l_n, l_s), min(l_w, l_e));
+        float max_n = max(max(l_n, l_s), max(l_w, l_e));
+        float local_span = max_n - min_n;
+        is_edge = (edge_mag >= uEdgeThreshold)
+            && (local_span > uEdgeThreshold * 0.85)
+            && (raw_luma < 0.80 || edge_mag > max(uEdgeThreshold * 1.45, 0.52));
+    }
 
     if (raw_luma < uDarkFloor && !is_edge) {
         return CellEval(0.0, uBgColor.rgb, uBgColor.rgb, raw_luma, 1.0);
@@ -188,7 +192,7 @@ void main() {
     float scanline = 1.0 - uScanlines * (0.5 + 0.5 * sin(frag_px.y * 3.14159));
 
     float p = clamp(uTransitionProgress, 0.0, 1.0);
-    if (uTransitionType < 0.5 || p >= 0.9999) {
+    if (uTransitionType < 0.5 || p >= 0.999) {
         CellEval next_c = eval_cell(false, res, cell, uMediaResolution, screen_uv, vec2(0.0), uColorMode);
         if (next_c.isBlank > 0.5) {
             fragColor = vec4(uBgColor.rgb * scanline * qt_Opacity, qt_Opacity);

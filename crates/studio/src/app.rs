@@ -1052,6 +1052,17 @@ impl StudioApp {
                             });
 
                             ui.add_space(8.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.library.store.pause_when_covered,
+                                    "Pause video when desktop is covered",
+                                )
+                                .changed()
+                            {
+                                metadata_changed = true;
+                            }
+
+                            ui.add_space(8.0);
                             ui.label(
                                 RichText::new(format!(
                                     "Auto stats: p50 {:.2} · p95 {:.2} · sobel p90 {:.2}",

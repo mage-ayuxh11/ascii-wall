@@ -1,32 +1,44 @@
-# ascii-wall
+<p align="center">
+  <img src="packaging/icons/ascii-wall.svg" width="128" alt="ASCII Wall Studio logo" />
+</p>
 
-GPU-accelerated ASCII art wallpaper engine and Studio manager for Linux Wayland (`zwlr_layer_shell_v1`) and KDE Plasma 6.
+<h1 align="center">ascii-wall</h1>
 
-## Overview
+<p align="center">
+  <strong>GPU-accelerated ASCII art wallpaper engine &amp; Studio manager for Linux Wayland and KDE Plasma 6.</strong>
+</p>
 
-- **`ascii-wall-studio`**: Native Rust GUI (`eframe` / `egui`) with a visual wallpaper library, automatic per-media tuning (sRGB luminance percentiles + Sobel edge density), 1-click presets (`Truecolor`, `Matrix`, `Amber`, `Mono`, `Retro CRT`), ultra-fine detail sizes (`4x8`, `5x9`, `5x10`, `6x12`, down to `3x6`), one-click **Apply Wallpaper**, and full-res **Export ASCII PNG**.
-- **`ascii-wall`**: Lightweight Vulkan/WGSL Wayland `Layer::Background` daemon (click-through empty `wl_region`, hot-reloaded `shaders/ascii.wgsl`, single-startup `fontdue` glyph atlas, `--windowed` preview mode).
-- **KDE Plasma 6 Plugin (`plasma-plugin/`)**: Native `Plasma/Wallpaper` QML + compiled `.qsb` shader plugin (`local.ascii.wall`) that renders inside `plasmashell` underneath desktop icons and in Overview.
+---
 
-## Screenshots
+**`ascii-wall`** turns images and looping videos into real-time, aspect-accurate ASCII art wallpapers rendered cleanly on the GPU via Vulkan/WGSL (Niri, Hyprland, Sway via `zwlr_layer_shell_v1`) and Qt 6 RHI (`local.ascii.wall` native KDE Plasma 6 wallpaper plugin).
 
-> _Screenshots placeholder: add Studio library view, `4x8` Truecolor portrait render, and Matrix desktop wallpaper captures here._
+## Highlights (v0.2.0)
+
+- **ASCII Wall Studio (`ascii-wall-studio`)**: Fast native Rust GUI (`eframe` / `egui`) in an obsidian & ice-cyan workspace with drag-and-drop import, cached ASCII/original previews, live GPU transition playback, 1-click presets (`Truecolor`, `Matrix`, `Amber`, `Mono`, `Retro CRT`), and full-resolution PNG export to `~/Pictures/ASCII/`.
+- **Auto-Tune Analyzer**: Analyzes perceptual sRGB luminance percentiles (`p5` / `p50` / `p95`) and gradient density per wallpaper so dark scenes preserve shadow detail and bright highlights avoid clipping.
+- **Ultra-Fine Cell Grid & Edge Glyphs**: Presets for **Micro `4x8`**, **Fine `5x9`**, **Crisp `5x10`**, and **Sharp `6x12`** (plus custom sizes down to `3x6`), paired with a fast 4-tap directional gradient pass (`|`, `-`, `/`, `\`) that skips extra fetches when edge overrides are disabled.
+- **11 GPU-Accelerated ASCII Transitions & First-Frame Cascade**:
+  - `ASCII Cascade` (signature 3-stage vertical waterfall with dark trough & ice-cyan frontier), `Matrix Rain`, `Glyph Decode`, `Radial Shockwave`, `CRT Sweep`, `Luminance Bloom`, `Ordered Dither`, `Diagonal Curtain`, `Typewriter`, `ASCII Blinds`, and `Glitch Slice` (plus `Random` / `None`) with `0.8s`, `1.1s`, `1.5s`, and `1.8s` durations.
+  - **First-Frame Video Handoff**: Videos freeze cleanly on a cached frame-0 poster while cascading onto the screen and seamlessly unpause once the transition settles.
+- **Zero-GPU Idle & Auto-Pause (`PauseWhenCovered`)**:
+  - Static wallpapers stop submitting frames cleanly once idle (`0` FPS GPU work).
+  - KDE Plasma plugin automatically pauses `MediaPlayer` whenever a non-minimized maximized or fullscreen window covers the current screen/activity/virtual desktop (configurable in Plasma settings or Studio's **Advanced (Auto)** drawer).
 
 ## Dependencies
 
 ### Arch / CachyOS
 ```bash
-sudo pacman -S rust wayland wayland-protocols vulkan-icd-loader qt6-base qt6-declarative qt6-multimedia qt6-shadertools ffmpeg
+sudo pacman -S rust wayland wayland-protocols vulkan-icd-loader qt6-base qt6-declarative qt6-multimedia qt6-shadertools ffmpeg librsvg
 ```
 
 ### Debian / Ubuntu
 ```bash
-sudo apt install cargo rustc libwayland-dev wayland-protocols libvulkan-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
+sudo apt install cargo rustc libwayland-dev wayland-protocols libvulkan-dev pkg-config libavcodec-dev libavformat-dev libavutil-dev libswscale-dev librsvg2-bin
 ```
 
 ### Fedora
 ```bash
-sudo dnf install cargo rust wayland-devel wayland-protocols-devel vulkan-loader-devel pkgconf-pkg-config ffmpeg-free-devel
+sudo dnf install cargo rust wayland-devel wayland-protocols-devel vulkan-loader-devel pkgconf-pkg-config ffmpeg-free-devel librsvg2-tools
 ```
 
 ## Build & Install
@@ -36,9 +48,9 @@ cargo build --release
 sh packaging/install.sh
 ```
 
-This installs `ascii-wall` and `ascii-wall-studio` to `~/.local/bin/`, copies the desktop launcher to `~/.local/share/applications/ascii-wall-studio.desktop`, and installs/upgrades the KDE Plasma 6 wallpaper plugin when `kpackagetool6` is present.
+`packaging/install.sh` installs `ascii-wall` and `ascii-wall-studio` to `~/.local/bin/`, installs the `ascii-wall-studio` desktop launcher and multi-size icons (`48x48`, `128x128`, `256x256`, `scalable`), refreshes KDE/desktop icon caches, and installs/upgrades the KDE Plasma 6 wallpaper plugin (`plasma-plugin/`) when `kpackagetool6` is present.
 
-> **Note on FFmpeg video decoding**: The `ffmpeg` Cargo feature (`--features ffmpeg`) compiles `ffmpeg-next` support into `ascii-wall` for `.mp4`/`.mkv`/`.webm` playback. If your system `libavcodec` has a mismatched codec dependency, plain `cargo build --release` builds image wallpaper support cleanly and `ascii-wall-studio` uses the `ffmpeg` CLI when available for video library thumbnails.
+> **Note on FFmpeg in standalone CLI**: Enable `--features ffmpeg` on `cargo build --release` when building `ascii-wall` directly for `.mp4`/`.mkv`/`.webm` playback via `ffmpeg-next`. Plain `cargo build --release` builds image wallpaper support and `ascii-wall-studio` (which uses the `ffmpeg` CLI for video library thumbnails and frame-0 posters).
 
 ## Usage
 
@@ -46,21 +58,35 @@ This installs `ascii-wall` and `ascii-wall-studio` to `~/.local/bin/`, copies th
 ```bash
 ascii-wall-studio
 ```
-Import images/videos via `+ Add Media` or drag-and-drop, pick a Style & Detail level, click **Apply Wallpaper**, or export a PNG to `~/Pictures/ASCII/`. On hybrid laptops, open **Advanced (Auto)** to lock the Wayland GPU backend (`Auto`, `Radeon`, `Intel`, `NVIDIA`).
+Import wallpapers via **+ Add Media** or drag-and-drop, choose Style, Detail (`4x8`–`6x12`), and Transition + Duration (`0.8s`–`1.8s`), preview transitions live in the Inspector, and click **Apply Wallpaper** (updates KDE Plasma 6 over D-Bus via `qdbus6`/`gdbus`, or launches `ascii-wall` on Niri/Hyprland). Open **Advanced (Auto)** to tune sliders manually, toggle `Pause video when desktop is covered`, or select a Wayland GPU backend (`Auto`, `Radeon`, `Intel`, `NVIDIA`).
 
 ### KDE Plasma 6 Plugin
-Right-click the desktop -> **Configure Desktop and Wallpaper…** -> choose **ASCII Wall** (or click **Apply Wallpaper** inside `ascii-wall-studio`, which configures `local.ascii.wall` over D-Bus via `qdbus6`/`gdbus`).
+Right-click the desktop -> **Configure Desktop and Wallpaper…** -> choose **ASCII Wall** (or apply directly from `ascii-wall-studio`).
 
-### Wayland CLI (`Niri` / `Hyprland` / `Sway`)
+### Standalone Wayland CLI (`Niri` / `Hyprland` / `Sway`)
 ```bash
-# Live Layer::Background wallpaper
-ascii-wall --input /path/to/wallpaper.png --mode truecolor --cell-size 4x8 --gpu auto --layer background
+# Live Layer::Background wallpaper with startup transition
+ascii-wall --input /path/to/wallpaper.png --mode truecolor --cell-size 4x8 --transition ascii_cascade --transition-ms 1100 --gpu auto --layer background
 
-# Matrix mode with custom tuning and single-ICD Radeon lock for lower RSS on hybrid laptops
+# Matrix mode with single-ICD Radeon lock for low RSS on hybrid laptops
 ascii-wall --input /path/to/wallpaper.png --mode matrix --cell-size 5x10 --contrast 1.2 --dark-floor 0.05 --gpu radeon
 
 # Local windowed preview
 ascii-wall --input /path/to/wallpaper.png --mode truecolor --cell-size 6x12 --windowed
+```
+
+## Troubleshooting
+
+### Hybrid AMD/Intel + NVIDIA Laptops (KDE Plasma)
+To keep Qt Multimedia decoding video wallpapers on your integrated GPU via VA-API instead of waking the NVIDIA discrete GPU, add a user systemd drop-in for `plasma-plasmashell`:
+
+```bash
+mkdir -p ~/.config/systemd/user/plasma-plasmashell.service.d
+cat <<'EOF' > ~/.config/systemd/user/plasma-plasmashell.service.d/vaapi.conf
+[Service]
+Environment=QT_FFMPEG_DECODING_HW_DEVICE_TYPES=vaapi
+EOF
+systemctl --user daemon-reload && systemctl --user restart plasma-plasmashell
 ```
 
 ## Current Platform Scope

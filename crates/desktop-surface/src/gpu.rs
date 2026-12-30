@@ -6,7 +6,7 @@ use media_decode::MediaSource;
 
 use crate::error::SurfaceError;
 
-/// Creates the `wgpu::Instance` preferring the Vulkan backend as required by AGENTS.md.
+/// Creates the `wgpu::Instance` preferring the Vulkan backend.
 pub(crate) fn create_wgpu_instance() -> wgpu::Instance {
     wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
