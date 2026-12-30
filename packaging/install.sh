@@ -18,13 +18,21 @@ if [ ! -x "$REPO_ROOT/target/release/ascii-wall" ] || [ ! -x "$REPO_ROOT/target/
     exit 1
 fi
 
-mkdir -p "$BIN_DIR" "$APP_DIR" "$DATA_DIR/shaders" "$PLASMA_WALL_DIR"
+mkdir -p "$BIN_DIR" "$APP_DIR" "$DATA_DIR/shaders" "$PLASMA_WALL_DIR" \
+    "$DATA_ROOT/icons/hicolor/scalable/apps" \
+    "$DATA_ROOT/icons/hicolor/256x256/apps"
 cp -f "$REPO_ROOT/target/release/ascii-wall" "$BIN_DIR/ascii-wall"
 cp -f "$REPO_ROOT/target/release/ascii-wall-studio" "$BIN_DIR/ascii-wall-studio"
 chmod +x "$BIN_DIR/ascii-wall" "$BIN_DIR/ascii-wall-studio"
 
 cp -f "$REPO_ROOT/shaders/ascii.wgsl" "$DATA_DIR/shaders/ascii.wgsl"
+cp -f "$SCRIPT_DIR/icons/ascii-wall.svg" "$DATA_ROOT/icons/hicolor/scalable/apps/ascii-wall.svg"
+cp -f "$SCRIPT_DIR/icons/ascii-wall.png" "$DATA_ROOT/icons/hicolor/256x256/apps/ascii-wall.png"
 cp -f "$SCRIPT_DIR/ascii-wall-studio.desktop" "$APP_DIR/ascii-wall-studio.desktop"
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$DATA_ROOT/icons/hicolor" >/dev/null 2>&1 || true
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

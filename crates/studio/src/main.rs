@@ -1,17 +1,38 @@
 mod app;
 mod apply;
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use eframe::egui;
+
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/ascii-wall.png");
+
+fn load_app_icon() -> Option<Arc<egui::IconData>> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(Arc::new(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    }))
+}
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ASCII Wall Studio")
+        .with_app_id("ascii-wall-studio")
+        .with_inner_size([1240.0, 780.0])
+        .with_min_inner_size([860.0, 540.0]);
+
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ASCII Wall Studio")
-            .with_inner_size([1180.0, 740.0])
-            .with_min_inner_size([840.0, 520.0]),
+        viewport,
         ..Default::default()
     };
 

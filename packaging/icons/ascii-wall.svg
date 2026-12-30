@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Rounded obsidian squircle -->
+  <rect x="16" y="16" width="480" height="480" rx="112" ry="112" fill="#0C0E14" stroke="#272B36" stroke-width="4"/>
+
+  <!-- Subtle inner wallpaper frame -->
+  <rect x="64" y="64" width="384" height="384" rx="56" ry="56" fill="none" stroke="#1E222E" stroke-width="3"/>
+
+  <!-- Minimalist geometric ASCII-density "A" monogram -->
+  <polygon points="228,136 284,136 358,376 306,376 256,204 206,376 154,376" fill="#F4F4F5"/>
+
+  <!-- Ice-cyan ASCII crossbar highlight -->
+  <rect x="184" y="276" width="144" height="30" rx="8" fill="#38BDF8"/>
+
+  <!-- Subtle ASCII density stepped bars flanking the frame -->
+  <rect x="100" y="168" width="28" height="14" rx="4" fill="#272B36"/>
+  <rect x="100" y="198" width="44" height="14" rx="4" fill="#383D4D"/>
+  <rect x="100" y="228" width="20" height="14" rx="4" fill="#272B36"/>
+
+  <rect x="384" y="168" width="28" height="14" rx="4" fill="#272B36"/>
+  <rect x="368" y="198" width="44" height="14" rx="4" fill="#383D4D"/>
+  <rect x="392" y="228" width="20" height="14" rx="4" fill="#272B36"/>
+</svg>
