@@ -455,7 +455,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "core-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "fontdue",
@@ -616,7 +616,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "desktop-surface"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "core-render",
  "libc",
@@ -1600,7 +1600,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "library"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "core-render",
@@ -1682,7 +1682,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "media-decode"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "core-render",
  "crossbeam-channel",
@@ -3016,7 +3016,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "studio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "core-render",
