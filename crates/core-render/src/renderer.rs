@@ -591,6 +591,15 @@ fn resolve_shader_path(path: &Path) -> PathBuf {
         }
     }
 
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+    }) {
+        let candidate = data_home.join("ascii-wall").join(path);
+        if candidate.exists() {
+            return fs::canonicalize(&candidate).unwrap_or(candidate);
+        }
+    }
+
     path.to_path_buf()
 }
 

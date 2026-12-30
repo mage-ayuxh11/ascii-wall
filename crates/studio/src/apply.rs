@@ -32,7 +32,10 @@ pub fn apply_wallpaper(mgr: &LibraryManager, item: &LibraryItem) -> Result<Strin
         Ok("Applied to KDE Plasma (local.ascii.wall)".to_string())
     } else {
         apply_standalone_daemon(mgr, item)?;
-        Ok("Applied via ascii-wall Layer::Background (--gpu radeon)".to_string())
+        Ok(format!(
+            "Applied via ascii-wall Layer::Background (--gpu {})",
+            mgr.store.gpu_backend.cli_arg()
+        ))
     }
 }
 
@@ -177,7 +180,7 @@ fn apply_standalone_daemon(mgr: &LibraryManager, item: &LibraryItem) -> Result<(
             "--layer",
             "background",
             "--gpu",
-            "radeon",
+            mgr.store.gpu_backend.cli_arg(),
             "--cell-size",
             &cfg.cell_size.to_string(),
             "--mode",
@@ -221,4 +224,56 @@ fn find_ascii_wall_binary() -> Result<PathBuf, ApplyError> {
         return Ok(rel_release.to_path_buf());
     }
     Ok(PathBuf::from("ascii-wall"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_render::{analyze_frame, RgbaFrame};
+    use library::{DetailPreset, GpuBackend, LibraryItem, MediaType};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn plasma_script_escapes_single_quotes_without_double_quoting() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ascii_wall_apply_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let mgr = LibraryManager::open_at(
+            root.join("data"),
+            root.join("state"),
+            PathBuf::from("shaders/ascii.wgsl"),
+        )
+        .unwrap();
+
+        let frame = RgbaFrame::new(8, 8, vec![128u8; 8 * 8 * 4]).unwrap();
+        let auto = analyze_frame(&frame);
+        let item = LibraryItem {
+            id: "test".to_string(),
+            title: "test".to_string(),
+            media_type: MediaType::Image,
+            source_path: PathBuf::from("/tmp/my wall's \"pic\".png"),
+            style: StylePreset::Truecolor,
+            detail: DetailPreset::Micro,
+            custom_cell_size: None,
+            auto_params: auto,
+            manual_overrides: None,
+            thumb_ascii_path: root.join("a.png"),
+            thumb_orig_path: root.join("o.png"),
+            added_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+
+        let script = build_plasma_evaluate_script(&mgr, &item);
+        assert!(script.contains("d.writeConfig(\"InputPath\", \"/tmp/my wall's \\\"pic\\\".png\");"));
+        assert!(script.contains("d.writeConfig(\"Charset\", \" .',:;clodxkO0KXN%@\");"));
+        assert!(!script.contains("\"\"/tmp"));
+        assert_eq!(GpuBackend::Auto.cli_arg(), "auto");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

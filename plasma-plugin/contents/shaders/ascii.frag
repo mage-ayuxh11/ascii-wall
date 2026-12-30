@@ -120,7 +120,7 @@ void main() {
 
     // Clamp local_uv.x inside texel centers of the actual atlas slot width (uAtlasSlotWidth = 16.0)
     // so small cells (4x8, 3x6) keep full glyph width without clipping while preventing bleed.
-    float total_glyphs = uGlyphCount + 4.0;
+    float total_glyphs = max(uGlyphCount, 1.0) + 4.0;
     float half_texel = 0.5 / max(uAtlasSlotWidth, 1.0);
     float clamped_u = clamp(local_uv.x, half_texel, 1.0 - half_texel);
     float atlas_u = (glyph_slot + clamped_u) / total_glyphs;

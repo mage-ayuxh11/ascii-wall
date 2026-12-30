@@ -6,8 +6,8 @@ pub mod video_cli;
 pub use error::LibraryError;
 pub use store::LibraryManager;
 pub use types::{
-    ActiveWallpaperState, DetailPreset, LibraryItem, LibraryStore, ManualOverrides, MediaType,
-    LIBRARY_SCHEMA_VERSION,
+    ActiveWallpaperState, DetailPreset, GpuBackend, LibraryItem, LibraryStore, ManualOverrides,
+    MediaType, LIBRARY_SCHEMA_VERSION,
 };
 
 #[cfg(test)]

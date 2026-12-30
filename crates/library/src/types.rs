@@ -13,6 +13,39 @@ pub enum MediaType {
     Video,
 }
 
+/// Preferred Vulkan ICD backend for standalone Wayland daemon mode (`--gpu`).
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuBackend {
+    #[default]
+    Auto,
+    Radeon,
+    Intel,
+    Nvidia,
+}
+
+impl GpuBackend {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Radeon, Self::Intel, Self::Nvidia];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Radeon => "Radeon",
+            Self::Intel => "Intel",
+            Self::Nvidia => "NVIDIA",
+        }
+    }
+
+    pub fn cli_arg(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Radeon => "radeon",
+            Self::Intel => "intel",
+            Self::Nvidia => "nvidia",
+        }
+    }
+}
+
 /// Cell-size detail level preset exposed in Studio UI.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,6 +168,8 @@ impl LibraryItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LibraryStore {
     pub version: u32,
+    #[serde(default)]
+    pub gpu_backend: GpuBackend,
     pub items: Vec<LibraryItem>,
 }
 
@@ -142,6 +177,7 @@ impl Default for LibraryStore {
     fn default() -> Self {
         Self {
             version: LIBRARY_SCHEMA_VERSION,
+            gpu_backend: GpuBackend::Auto,
             items: Vec::new(),
         }
     }
@@ -161,5 +197,7 @@ pub struct ActiveWallpaperState {
     pub bg_blend: f32,
     pub scanlines: f32,
     pub charset: String,
+    #[serde(default)]
+    pub gpu_backend: GpuBackend,
     pub applied_at: String,
 }

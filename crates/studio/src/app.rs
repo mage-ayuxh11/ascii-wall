@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use core_render::{CellSize, StylePreset};
 use eframe::egui;
-use library::{DetailPreset, LibraryItem, LibraryManager, ManualOverrides, MediaType};
+use library::{DetailPreset, GpuBackend, LibraryItem, LibraryManager, ManualOverrides, MediaType};
 
 use crate::apply::apply_wallpaper;
 
@@ -235,6 +235,7 @@ impl StudioApp {
         };
 
         let mut needs_thumb_refresh = false;
+        let mut gpu_backend_changed = false;
         let mut request_apply = false;
         let mut request_export = false;
         let mut request_remove = false;
@@ -431,6 +432,24 @@ impl StudioApp {
                                 );
                                 needs_thumb_refresh = true;
                             }
+
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new("Wayland GPU Backend (Niri/Hyprland)")
+                                    .small()
+                                    .color(egui::Color32::GRAY),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                for backend in GpuBackend::ALL {
+                                    let active = self.library.store.gpu_backend == backend;
+                                    if ui.selectable_label(active, backend.label()).clicked()
+                                        && !active
+                                    {
+                                        self.library.store.gpu_backend = backend;
+                                        gpu_backend_changed = true;
+                                    }
+                                }
+                            });
                         });
                 });
             });
@@ -460,6 +479,10 @@ impl StudioApp {
                 self.set_status(format!("Thumbnail refresh failed: {err}"), true);
             } else {
                 self.thumb_epoch += 1;
+            }
+        } else if gpu_backend_changed {
+            if let Err(err) = self.library.save() {
+                self.set_status(format!("Failed to save GPU preference: {err}"), true);
             }
         }
 

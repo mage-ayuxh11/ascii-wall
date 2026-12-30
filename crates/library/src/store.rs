@@ -257,6 +257,7 @@ impl LibraryManager {
             bg_blend: cfg.effective_bg_blend(),
             scanlines: cfg.scanline_strength,
             charset: cfg.charset,
+            gpu_backend: self.store.gpu_backend,
             applied_at: Utc::now().to_rfc3339(),
         };
         let path = self.active_json_path();

@@ -5,17 +5,18 @@ import org.kde.plasma.plasmoid
 WallpaperItem {
     id: root
 
-    readonly property string rawInput: root.configuration.InputPath
+    readonly property string rawInput: (root.configuration.InputPath || "").trim()
     readonly property string inputUrl: {
-        const s = rawInput.trim()
-        if (s.length === 0)
+        if (rawInput.length === 0)
             return ""
-        if (s.startsWith("file://") || s.startsWith("qrc:/") || s.startsWith("http"))
-            return s
-        return "file://" + s
+        if (rawInput.startsWith("file://") || rawInput.startsWith("qrc:/") || rawInput.startsWith("http"))
+            return rawInput
+        return "file://" + rawInput
     }
-    readonly property bool isVideo: /\.(mp4|mkv|webm|mov|avi|m4v)$/i.test(rawInput.trim())
-    readonly property string activeCharset: root.configuration.Charset.length > 0 ? root.configuration.Charset : " .',:;clodxkO0KXN%@"
+    readonly property bool isVideo: /\.(mp4|mkv|webm|mov|avi|m4v)$/i.test(rawInput)
+    readonly property string activeCharset: (root.configuration.Charset && root.configuration.Charset.length > 0)
+        ? root.configuration.Charset
+        : " .',:;clodxkO0KXN%@"
     readonly property bool useCustomAtlas: activeCharset !== " .',:;clodxkO0KXN%@"
     readonly property int colorModeInt: root.configuration.ColorMode
 
@@ -98,12 +99,12 @@ WallpaperItem {
     }
 
     // Pre-baked 1D glyph strip matching core-render's DejaVuSansMono.ttf atlas.
+    // Note: keep mipmap disabled because NPOT 1D strip mipmaps can break RHI sampling on some GPUs.
     Image {
         id: prebakedAtlas
         source: "../assets/glyph_atlas.png"
         visible: false
         smooth: true
-        mipmap: true
     }
 
     // Dynamic fallback atlas when the user customizes Charset in desktop settings.
@@ -136,10 +137,10 @@ WallpaperItem {
         hideSource: true
         live: root.useCustomAtlas
         smooth: true
-        mipmap: true
     }
 
     ShaderEffect {
+        id: asciiShader
         anchors.fill: parent
         visible: root.inputUrl.length > 0
         fragmentShader: Qt.resolvedUrl("../shaders/ascii.frag.qsb")

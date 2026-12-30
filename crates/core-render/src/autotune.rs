@@ -376,36 +376,35 @@ mod tests {
 
     #[test]
     fn high_contrast_portrait_produces_balanced_params_and_preset_overrides() {
-        // Use the user's portrait PNG when present via $HOME, otherwise synthesize a
-        // high-contrast portrait-shaped frame with dark doorway + bright subject.
-        let frame = std::env::var_os("HOME")
-            .map(|h| std::path::PathBuf::from(h).join("Pictures/1789771754_new_IMG_3129.png"))
-            .filter(|p| p.exists())
-            .and_then(|p| image::open(p).ok())
-            .map(|img| {
-                let rgba = img.to_rgba8();
-                RgbaFrame::new(rgba.width(), rgba.height(), rgba.into_raw()).unwrap()
-            })
-            .unwrap_or_else(|| {
-                let w = 720usize;
-                let h = 1280usize;
-                let mut data = Vec::with_capacity(w * h * 4);
-                for y in 0..h {
-                    for x in 0..w {
-                        let in_subject = (200..520).contains(&x) && (500..950).contains(&y);
-                        let in_doorway = (260..460).contains(&x) && (200..480).contains(&y);
-                        let (r, g, b) = if in_subject {
-                            (235, 225, 215)
-                        } else if in_doorway {
-                            (32, 42, 46)
-                        } else {
-                            (145, 130, 110)
-                        };
-                        data.extend_from_slice(&[r, g, b, 255]);
+        // Synthesize a 720x1280 high-contrast portrait with dark doorway/wall shadows,
+        // midtone textured bricks, bright highlights, and a crisp foreground silhouette.
+        let w = 720usize;
+        let h = 1280usize;
+        let mut data = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let in_subject = (200..520).contains(&x) && (600..1040).contains(&y);
+                let in_doorway = (210..510).contains(&x) && (220..600).contains(&y);
+                let in_dark_margin = x < 90 || x > 630;
+                let in_sky = y < 180;
+                let brick_wave = (((x / 18) + (y / 10)) % 2) as u8 * 24;
+                let (r, g, b) = if in_subject {
+                    if (x + y) % 19 < 3 {
+                        (40, 220, 225)
+                    } else {
+                        (230, 215, 205)
                     }
-                }
-                RgbaFrame::new(w as u32, h as u32, data).unwrap()
-            });
+                } else if in_doorway || in_dark_margin {
+                    (20 + (y % 12) as u8, 26 + (x % 10) as u8, 30)
+                } else if in_sky {
+                    (238, 240, 230)
+                } else {
+                    (115 + brick_wave, 92 + brick_wave / 2, 80)
+                };
+                data.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        let frame = RgbaFrame::new(w as u32, h as u32, data).unwrap();
 
         let auto = analyze_frame(&frame);
         assert!(auto.contrast >= 1.02 && auto.contrast <= 1.35, "auto: {auto:?}");

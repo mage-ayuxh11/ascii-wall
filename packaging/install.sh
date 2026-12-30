@@ -1,0 +1,46 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+BIN_DIR="$HOME/.local/bin"
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}"
+APP_DIR="$DATA_ROOT/applications"
+DATA_DIR="$DATA_ROOT/ascii-wall"
+PLASMA_WALL_DIR="$DATA_ROOT/plasma/wallpapers"
+PLASMA_PLUGIN_SRC="$REPO_ROOT/plasma-plugin"
+PLASMA_PLUGIN_ID="local.ascii.wall"
+PLASMA_TARGET="$PLASMA_WALL_DIR/$PLASMA_PLUGIN_ID"
+
+if [ ! -x "$REPO_ROOT/target/release/ascii-wall" ] || [ ! -x "$REPO_ROOT/target/release/ascii-wall-studio" ]; then
+    echo "Release binaries not found in target/release/. Run 'cargo build --release' first." >&2
+    exit 1
+fi
+
+mkdir -p "$BIN_DIR" "$APP_DIR" "$DATA_DIR/shaders" "$PLASMA_WALL_DIR"
+cp -f "$REPO_ROOT/target/release/ascii-wall" "$BIN_DIR/ascii-wall"
+cp -f "$REPO_ROOT/target/release/ascii-wall-studio" "$BIN_DIR/ascii-wall-studio"
+chmod +x "$BIN_DIR/ascii-wall" "$BIN_DIR/ascii-wall-studio"
+
+cp -f "$REPO_ROOT/shaders/ascii.wgsl" "$DATA_DIR/shaders/ascii.wgsl"
+cp -f "$SCRIPT_DIR/ascii-wall-studio.desktop" "$APP_DIR/ascii-wall-studio.desktop"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+fi
+
+if command -v kpackagetool6 >/dev/null 2>&1; then
+    # Remove any pre-existing symlink before kpackagetool6 so --upgrade never deletes repo files.
+    if [ -L "$PLASMA_TARGET" ]; then
+        rm -f "$PLASMA_TARGET"
+    fi
+
+    if kpackagetool6 --type Plasma/Wallpaper --show "$PLASMA_PLUGIN_ID" >/dev/null 2>&1; then
+        kpackagetool6 --type Plasma/Wallpaper --upgrade "$PLASMA_PLUGIN_SRC"
+    else
+        kpackagetool6 --type Plasma/Wallpaper --install "$PLASMA_PLUGIN_SRC"
+    fi
+fi
+
+echo "Installed ascii-wall and ascii-wall-studio to $BIN_DIR"

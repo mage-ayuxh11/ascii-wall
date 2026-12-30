@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ASCII Wall Studio
+Comment=GPU-accelerated ASCII wallpaper library and controller
+Exec=ascii-wall-studio
+Icon=preferences-desktop-wallpaper
+Terminal=false
+Categories=Utility;Graphics;
+StartupWMClass=ascii-wall-studio

@@ -8,6 +8,10 @@ Kirigami.FormLayout {
     id: root
     twinFormLayouts: parentLayout
 
+    property var configDialog
+    property var wallpaperConfiguration
+    property var parentLayout
+
     property alias cfg_InputPath: inputField.text
     property alias cfg_CellWidth: cellWidthSpin.value
     property alias cfg_CellHeight: cellHeightSpin.value
