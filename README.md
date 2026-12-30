@@ -3,6 +3,10 @@
   <img src="packaging/icons/ascii-wall.svg" width="128" alt="ASCII Wall Studio logo" />
 </p>
 
+
+https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
+
+
 <h1 align="center">ascii-wall</h1>
 
 <p align="center">
