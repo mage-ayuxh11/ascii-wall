@@ -7,3 +7,5 @@
 .env
 .DS_Store
 Thumbs.db
+/portrait_4x8.png
+/portrait_5x10.png

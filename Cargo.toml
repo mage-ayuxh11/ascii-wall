@@ -6,6 +6,7 @@ members = [
     "crates/desktop-surface",
     "crates/cli",
     "crates/library",
+    "crates/studio",
 ]
 
 [workspace.package]

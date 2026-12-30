@@ -1,12 +1,23 @@
 use std::env;
 use std::path::Path;
 
-use core_render::{render_headless_rgba, CellSize, ColorMode, RenderConfig, RgbaFrame};
+use core_render::{render_headless_rgba, CellSize, ColorMode, RenderConfig, RgbaFrame, DETAILED_CHARSET};
 
 fn main() {
     let mut args = env::args().skip(1);
-    let input_path = args.next().expect("usage: render_portrait <input_png> <output_png>");
-    let output_path = args.next().expect("usage: render_portrait <input_png> <output_png>");
+    let input_path = args
+        .next()
+        .expect("usage: render_portrait <input_png> <output_png> [WxH]");
+    let output_path = args
+        .next()
+        .expect("usage: render_portrait <input_png> <output_png> [WxH]");
+    let cell_size: CellSize = args
+        .next()
+        .map(|s| s.parse().expect("valid WxH cell size"))
+        .unwrap_or(CellSize {
+            width: 4,
+            height: 8,
+        });
 
     let decoded = image::open(&input_path)
         .expect("open input image")
@@ -16,11 +27,10 @@ fn main() {
 
     let shader_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/ascii.wgsl");
     let config = RenderConfig {
-        cell_size: CellSize {
-            width: 6,
-            height: 12,
-        },
+        cell_size,
         color_mode: ColorMode::Truecolor,
+        scanline_strength: 0.0,
+        charset: DETAILED_CHARSET.to_string(),
         shader_path,
         ..RenderConfig::default()
     };

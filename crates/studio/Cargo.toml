@@ -1,0 +1,22 @@
+[package]
+name = "studio"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ascii-wall-studio"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+core-render = { path = "../core-render" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
+egui = "0.38"
+env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+library = { path = "../library" }
+log = "0.4"
+rfd = "0.18"
+serde_json = "1.0"
+thiserror = "2.0"

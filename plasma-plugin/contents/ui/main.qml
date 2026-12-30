@@ -15,8 +15,8 @@ WallpaperItem {
         return "file://" + s
     }
     readonly property bool isVideo: /\.(mp4|mkv|webm|mov|avi|m4v)$/i.test(rawInput.trim())
-    readonly property string activeCharset: root.configuration.Charset.length > 0 ? root.configuration.Charset : " .:-=+*#%@"
-    readonly property bool useCustomAtlas: activeCharset !== " .:-=+*#%@"
+    readonly property string activeCharset: root.configuration.Charset.length > 0 ? root.configuration.Charset : " .',:;clodxkO0KXN%@"
+    readonly property bool useCustomAtlas: activeCharset !== " .',:;clodxkO0KXN%@"
     readonly property int colorModeInt: root.configuration.ColorMode
 
     readonly property color effectiveBgColor: {
@@ -28,6 +28,8 @@ WallpaperItem {
     }
 
     readonly property color effectiveTintColor: {
+        if (colorModeInt === 3)
+            return Qt.rgba(0.92, 0.94, 0.97, 1.0)
         if (colorModeInt === 2)
             return Qt.rgba(1.0, 0.70, 0.14, 1.0)
         if (colorModeInt === 1)
@@ -101,6 +103,7 @@ WallpaperItem {
         source: "../assets/glyph_atlas.png"
         visible: false
         smooth: true
+        mipmap: true
     }
 
     // Dynamic fallback atlas when the user customizes Charset in desktop settings.
@@ -133,6 +136,7 @@ WallpaperItem {
         hideSource: true
         live: root.useCustomAtlas
         smooth: true
+        mipmap: true
     }
 
     ShaderEffect {

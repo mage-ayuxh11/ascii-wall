@@ -137,6 +137,7 @@ impl LibraryManager {
             source_path: canonical,
             style: StylePreset::Truecolor,
             detail,
+            custom_cell_size: None,
             auto_params,
             manual_overrides: None,
             thumb_ascii_path: thumb_ascii_path.clone(),

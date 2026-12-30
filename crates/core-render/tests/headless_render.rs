@@ -163,7 +163,13 @@ fn headless_dark_floor_suppresses_near_black_matrix_dots() {
 
 #[test]
 fn atlas_at_glyph_unclipped_in_all_quadrants() {
-    for cell_size in [CellSize { width: 6, height: 12 }, CellSize { width: 8, height: 16 }] {
+    for cell_size in [
+        CellSize { width: 3, height: 6 },
+        CellSize { width: 4, height: 8 },
+        CellSize { width: 5, height: 10 },
+        CellSize { width: 6, height: 12 },
+        CellSize { width: 8, height: 16 },
+    ] {
         let config = RenderConfig {
             cell_size,
             ..RenderConfig::default()

@@ -58,7 +58,7 @@ Kirigami.FormLayout {
 
         QQC2.SpinBox {
             id: cellWidthSpin
-            from: 4
+            from: 3
             to: 32
         }
 
@@ -68,7 +68,7 @@ Kirigami.FormLayout {
 
         QQC2.SpinBox {
             id: cellHeightSpin
-            from: 8
+            from: 6
             to: 64
         }
     }
@@ -76,17 +76,26 @@ Kirigami.FormLayout {
     QQC2.ComboBox {
         id: modeCombo
         Kirigami.FormData.label: "Mode:"
-        model: ["truecolor", "matrix", "amber"]
+        model: ["truecolor", "matrix", "amber", "mono"]
         onActivated: function(idx) {
             if (idx === 0 && bgBlendSlider.value === 0.0) {
-                bgBlendSlider.value = 0.08
-            } else if (idx !== 0 && Math.abs(bgBlendSlider.value - 0.08) < 0.001) {
+                bgBlendSlider.value = 0.05
+            } else if (idx !== 0 && Math.abs(bgBlendSlider.value - 0.05) < 0.01) {
                 bgBlendSlider.value = 0.0
             }
         }
     }
 
+    QQC2.ToolButton {
+        id: advancedToggle
+        Kirigami.FormData.label: ""
+        checkable: true
+        checked: false
+        text: (checked ? "▾ " : "▸ ") + "Advanced (Manual Override)"
+    }
+
     RowLayout {
+        visible: advancedToggle.checked
         Kirigami.FormData.label: "Contrast:"
 
         QQC2.Slider {
@@ -103,6 +112,7 @@ Kirigami.FormLayout {
     }
 
     RowLayout {
+        visible: advancedToggle.checked
         Kirigami.FormData.label: "Dark Floor:"
 
         QQC2.Slider {
@@ -119,6 +129,7 @@ Kirigami.FormLayout {
     }
 
     RowLayout {
+        visible: advancedToggle.checked
         Kirigami.FormData.label: "BG Blend:"
 
         QQC2.Slider {
@@ -135,6 +146,7 @@ Kirigami.FormLayout {
     }
 
     RowLayout {
+        visible: advancedToggle.checked
         Kirigami.FormData.label: "Scanlines:"
 
         QQC2.Slider {
@@ -151,6 +163,7 @@ Kirigami.FormLayout {
     }
 
     RowLayout {
+        visible: advancedToggle.checked
         Kirigami.FormData.label: "Edge Threshold:"
 
         QQC2.Slider {
@@ -168,6 +181,7 @@ Kirigami.FormLayout {
 
     QQC2.TextField {
         id: charsetField
+        visible: advancedToggle.checked
         Kirigami.FormData.label: "Charset:"
         Layout.preferredWidth: Kirigami.Units.gridUnit * 12
     }

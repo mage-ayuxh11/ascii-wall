@@ -1,6 +1,6 @@
 use std::env;
 
-use core_render::{CellSize, GlyphAtlas, RenderConfig};
+use core_render::{CellSize, GlyphAtlas, RenderConfig, DETAILED_CHARSET};
 
 fn main() {
     let out_path = env::args()
@@ -12,6 +12,7 @@ fn main() {
             width: 16,
             height: 32,
         },
+        charset: DETAILED_CHARSET.to_string(),
         ..RenderConfig::default()
     };
 

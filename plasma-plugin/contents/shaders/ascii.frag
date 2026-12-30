@@ -118,11 +118,15 @@ void main() {
     float edge_offset = is_vertical ? 0.0 : (is_horizontal ? 1.0 : diag_slot);
     float glyph_slot = is_edge ? (uGlyphCount + edge_offset) : ramp_slot;
 
+    // Clamp local_uv.x inside texel centers of the actual atlas slot width (uAtlasSlotWidth = 16.0)
+    // so small cells (4x8, 3x6) keep full glyph width without clipping while preventing bleed.
     float total_glyphs = uGlyphCount + 4.0;
     float half_texel = 0.5 / max(uAtlasSlotWidth, 1.0);
     float clamped_u = clamp(local_uv.x, half_texel, 1.0 - half_texel);
     float atlas_u = (glyph_slot + clamped_u) / total_glyphs;
-    float glyph_mask = texture(uGlyphAtlas, vec2(atlas_u, local_uv.y)).r;
+    float raw_mask = texture(uGlyphAtlas, vec2(atlas_u, local_uv.y)).r;
+    float small_cell_mask = pow(clamp(raw_mask * 1.18, 0.0, 1.0), 0.72);
+    float glyph_mask = (cell.x <= 6.5) ? small_cell_mask : raw_mask;
 
     float tinted_gain = is_edge ? max(luma, edge_mag) : max(luma, 0.15);
     vec3 fg_rgb = (uColorMode < 0.5) ? avg_srgb : (uTintColor.rgb * tinted_gain);

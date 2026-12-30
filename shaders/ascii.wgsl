@@ -110,12 +110,18 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let edge_offset = select(select(diag_slot, 1.0, is_horizontal), 0.0, is_vertical);
     let glyph_slot = select(ramp_slot, u.glyph_count + edge_offset, is_edge);
 
-    // Clamp local_uv.x inside texel centers of the selected slot to eliminate adjacent-slot bleed.
+    // Clamp local_uv.x inside texel centers of the actual atlas slot width so small cells
+    // (e.g. 4x8 or 3x6) do not lose 25-33% of their glyph width while still preventing bleed.
+    let atlas_dims = vec2<f32>(textureDimensions(glyph_atlas, 0));
     let total_glyphs = u.glyph_count + 4.0;
-    let half_texel = 0.5 / max(u.cell_size.x, 1.0);
+    let slot_texel_w = max(atlas_dims.x / total_glyphs, 1.0);
+    let half_texel = 0.5 / slot_texel_w;
     let clamped_u = clamp(local_uv.x, half_texel, 1.0 - half_texel);
     let atlas_u = (glyph_slot + clamped_u) / total_glyphs;
-    let glyph_mask = textureSample(glyph_atlas, tex_sampler, vec2<f32>(atlas_u, local_uv.y)).r;
+    let raw_mask = textureSample(glyph_atlas, tex_sampler, vec2<f32>(atlas_u, local_uv.y)).r;
+    // Mild mask contrast/gamma lift for ultra-fine cells so thin strokes (., ', :) stay readable.
+    let small_cell_mask = pow(clamp(raw_mask * 1.18, 0.0, 1.0), 0.72);
+    let glyph_mask = select(raw_mask, small_cell_mask, u.cell_size.x <= 6.5);
 
     let avg_col_for_target = select(avg_srgb, avg_lin, u.target_is_srgb == 1u);
     let tinted_gain = select(max(luma, 0.15), max(luma, edge_mag), is_edge);

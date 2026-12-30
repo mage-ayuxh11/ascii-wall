@@ -167,16 +167,16 @@ pub fn analyze_frame(frame: &RgbaFrame) -> AutoTuneParams {
     // Subtle cell background tint helps shaded regions retain depth in Truecolor mode.
     let bg_blend = if luma_p50 < 0.35 { 0.08 } else { 0.05 };
 
-    // Use sharper 6x12 cells for detailed/edge-rich or high-res media; 8x16 for simpler scenes.
-    let recommended_cell_size = if sobel_p90 > 0.12 || frame.width >= 1000 || frame.height >= 1000 {
+    // Use ultra-fine 4x8 cells for high-detail portraits/1080p+, 5x10 for balanced scenes.
+    let recommended_cell_size = if frame.width >= 1080 || frame.height >= 1080 || sobel_p90 > 0.16 {
         CellSize {
-            width: 6,
-            height: 12,
+            width: 4,
+            height: 8,
         }
     } else {
         CellSize {
-            width: 8,
-            height: 16,
+            width: 5,
+            height: 10,
         }
     };
 
@@ -410,7 +410,7 @@ mod tests {
         let auto = analyze_frame(&frame);
         assert!(auto.contrast >= 1.02 && auto.contrast <= 1.35, "auto: {auto:?}");
         assert!(auto.dark_floor <= 0.06, "auto: {auto:?}");
-        assert_eq!(auto.recommended_cell_size, CellSize { width: 6, height: 12 });
+        assert_eq!(auto.recommended_cell_size, CellSize { width: 4, height: 8 });
         assert_eq!(auto.recommended_charset, DETAILED_CHARSET);
 
         let truecolor = StylePreset::Truecolor.to_render_config(&auto);

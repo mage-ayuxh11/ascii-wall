@@ -9,13 +9,14 @@ enum CliColorMode {
     Truecolor,
     Matrix,
     Amber,
+    Mono,
 }
 
 impl From<CliColorMode> for ColorMode {
     fn from(mode: CliColorMode) -> Self {
         match mode {
             CliColorMode::Truecolor => ColorMode::Truecolor,
-            CliColorMode::Matrix => ColorMode::Matrix,
+            CliColorMode::Matrix | CliColorMode::Mono => ColorMode::Matrix,
             CliColorMode::Amber => ColorMode::Amber,
         }
     }
@@ -157,6 +158,15 @@ fn main() -> Result<()> {
 
     apply_gpu_icd_filter(cli.gpu);
 
+    let (tint_color, bg_color) = if matches!(cli.mode, CliColorMode::Mono) {
+        (
+            Some([0.92, 0.94, 0.97, 1.0]),
+            Some(ColorMode::Truecolor.default_bg()),
+        )
+    } else {
+        (None, None)
+    };
+
     let render_config = RenderConfig {
         cell_size: cli.cell_size,
         color_mode: cli.mode.into(),
@@ -166,8 +176,8 @@ fn main() -> Result<()> {
         edge_threshold: cli.edge_threshold,
         bg_blend: cli.bg_blend,
         charset: cli.charset,
-        tint_color: None,
-        bg_color: None,
+        tint_color,
+        bg_color,
         shader_path: cli.shader,
         font_path: cli.font,
     };
