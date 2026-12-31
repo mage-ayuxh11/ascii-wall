@@ -13,6 +13,9 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
   <strong>GPU-accelerated ASCII art wallpaper engine &amp; Studio manager for Linux Wayland, KDE Plasma 6, and Windows 10/11.</strong>
 </p>
 
+<p align="center">
+  <a href="https://store.kde.org/p/2385970/"><img src="https://img.shields.io/badge/KDE%20Store-Plasma%206%20Plugin-1D99F3?style=flat-square&logo=kde&logoColor=white" alt="KDE Store" /></a>
+</p>
 ---
 
 **`ascii-wall`** turns images and looping videos into real-time, aspect-accurate ASCII art wallpapers rendered cleanly on the GPU via Vulkan/WGSL (Niri, Hyprland, Sway via `zwlr_layer_shell_v1`), DirectX 12/Vulkan on Windows 10/11 (`Progman` / `WorkerW` behind desktop icons), and Qt 6 RHI (`local.ascii.wall` native KDE Plasma 6 wallpaper plugin).
