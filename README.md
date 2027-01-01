@@ -53,24 +53,20 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 
 ## Installation
 
-### Quick Download & Install
+### Linux (Zero-Dependency One-Line Install — Prebuilt x86_64)
+No Rust toolchain or compiler needed:
+```bash
+curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/ascii-wall/main/install.sh | sh
+```
+Installs `ascii-wall` and `ascii-wall-studio` to `~/.local/bin/`, desktop icon/launcher and `shaders/ascii.wgsl` to `~/.local/share/`, and installs/upgrades the KDE Plasma 6 plugin (`plasma-plugin/`) automatically when `kpackagetool6` is present.
+
+### Quick Download Links & PowerShell (Windows / Plasma)
 
 1. **Direct Downloads:**
-   - **Windows 10 / 11 (`*setup.exe` / `*portable.zip`):** [**GitHub Releases (Latest)**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest)
+   - **Linux (`*linux-x86_64.tar.gz`) & Windows 10 / 11 (`*setup.exe` / `*portable.zip`):** [**GitHub Releases (Latest)**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest)
    - **KDE Plasma 6 Plugin (`local.ascii.wall`):** [**KDE Store**](https://store.kde.org/p/2385970/)
 
-2. **Linux (One-Line Clone, Build & Install):**
-```bash
-git clone https://github.com/mage-ayuxh11/ascii-wall.git && cd ascii-wall && cargo build --release && sh packaging/install.sh
-```
-> Enable `--features ffmpeg` when building the standalone Wayland CLI (`ascii-wall`) directly for `.mp4`/`.mkv`/`.webm` video playback.
-
-Or download & extract the `v0.3.0` source tarball:
-```bash
-curl -L https://github.com/mage-ayuxh11/ascii-wall/archive/refs/tags/v0.3.0.tar.gz -o ascii-wall-v0.3.0.tar.gz && tar -xzf ascii-wall-v0.3.0.tar.gz && cd ascii-wall-0.3.0
-```
-
-3. **Windows PowerShell (Auto-Download Latest Assets):**
+2. **Windows PowerShell (Auto-Download Latest Assets):**
 ```powershell
 # Latest Windows installer (*setup.exe)
 $u=(irm https://api.github.com/repos/mage-ayuxh11/ascii-wall/releases/latest).assets|? name -like '*setup.exe'|select -First 1 -Expand browser_download_url; iwr $u -OutFile ascii-wall-setup.exe
@@ -85,7 +81,9 @@ Download the latest **`ascii-wall-*-windows-x86_64-setup.exe`** installer or **`
 ### KDE Plasma 6 Plugin Only
 Install or update directly from the [**KDE Store**](https://store.kde.org/p/2385970/) (`Wallpaper -> Get New Plugins -> Search "ASCII Wall"`), or install from source with `kpackagetool6 --type Plasma/Wallpaper --upgrade plasma-plugin`.
 
-### Linux Dependencies (Source Build)
+## Build from Source (Optional)
+
+### Linux Dependencies
 
 ### Arch / CachyOS
 ```bash
@@ -102,12 +100,15 @@ sudo apt install cargo rustc libwayland-dev wayland-protocols libvulkan-dev pkg-
 sudo dnf install cargo rust wayland-devel wayland-protocols-devel vulkan-loader-devel pkgconf-pkg-config ffmpeg-free-devel librsvg2-tools libva-intel-driver intel-media-driver mesa-va-drivers
 ```
 
-## Build & Install
+### Clone, Compile & Install
 
 ```bash
-git clone https://github.com/mage-ayuxh11/ascii-wall.git && cd ascii-wall
-cargo build --release
-sh packaging/install.sh
+git clone https://github.com/mage-ayuxh11/ascii-wall.git && cd ascii-wall && cargo build --release && sh packaging/install.sh
+```
+
+Or download & extract the `v0.3.0` source tarball:
+```bash
+curl -L https://github.com/mage-ayuxh11/ascii-wall/archive/refs/tags/v0.3.0.tar.gz -o ascii-wall-v0.3.0.tar.gz && tar -xzf ascii-wall-v0.3.0.tar.gz && cd ascii-wall-0.3.0
 ```
 
 `packaging/install.sh` installs `ascii-wall` and `ascii-wall-studio` to `~/.local/bin/`, installs the `ascii-wall-studio` desktop launcher and multi-size icons (`48x48`, `128x128`, `256x256`, `scalable`), refreshes KDE/desktop icon caches, and installs/upgrades the KDE Plasma 6 wallpaper plugin (`plasma-plugin/`) when `kpackagetool6` is present. (For Windows prebuilt installers and portable builds, visit [**GitHub Releases**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest).)

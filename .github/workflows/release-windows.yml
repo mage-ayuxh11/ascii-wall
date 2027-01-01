@@ -1,4 +1,4 @@
-name: Windows Release
+name: Release Binaries
 
 on:
   push:
@@ -6,15 +6,87 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      version_tag:
-        description: 'Version tag label for artifact filenames (e.g. v0.2.0)'
+      tag:
+        description: 'Release tag label for builds & asset upload (e.g. v0.3.0)'
         required: false
-        default: 'v0.2.0'
+        default: 'v0.3.0'
+        type: string
 
 permissions:
   contents: write
 
 jobs:
+  build-linux:
+    name: Build Linux x86_64 Release Tarball
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        run: |
+          if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+            if [ -z "$TAG" ]; then TAG="v0.3.0"; fi
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev \
+            wayland-protocols \
+            libxkbcommon-dev \
+            libvulkan-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run library unit tests
+        run: cargo test --workspace --lib
+
+      - name: Build Linux release binaries (no libavcodec dynamic linking)
+        run: cargo build --release -p studio -p cli
+
+      - name: Package Linux release tarball
+        run: |
+          mkdir -p out
+          tar -czf "out/ascii-wall-${{ steps.meta.outputs.tag }}-linux-x86_64.tar.gz" \
+            target/release/ascii-wall \
+            target/release/ascii-wall-studio \
+            shaders \
+            packaging \
+            plasma-plugin
+
+      - name: Upload Linux workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ascii-wall-linux-${{ steps.meta.outputs.tag }}
+          path: out/*
+
+      - name: Publish Linux tarball to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          files: out/*
+
   build-windows:
     name: Build Windows Installer & Portable ZIP
     runs-on: windows-latest
@@ -30,8 +102,8 @@ jobs:
           if ("${{ github.ref }}".StartsWith("refs/tags/")) {
             $tag = "${{ github.ref_name }}"
           } else {
-            $tag = "${{ inputs.version_tag }}"
-            if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v0.2.0" }
+            $tag = "${{ inputs.tag }}"
+            if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v0.3.0" }
           }
           $ver = $tag.TrimStart("v")
           echo "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
