@@ -1,4 +1,3 @@
-<img width="1920" height="1080" alt="Screenshot_20270101_184401" src="https://github.com/user-attachments/assets/1c4ce014-286f-4dd5-bf95-c8521ffec0e0" /><img width="1920" height="1080" alt="Screenshot_20270101_184346" src="https://github.com/user-attachments/assets/4db153ab-6cc2-422a-88e0-3318bff9993f" /><img width="1920" height="1080" alt="Screenshot_20270101_184401" src="https://github.com/user-attachments/assets/1bfd26d3-fd29-47e7-881f-76fbe0380d30" /><img width="1920" height="1080" alt="Screenshot_20261231_183028" src="https://github.com/user-attachments/assets/0a27fa84-92e4-4046-8e15-52b4841beeda" />
 <p align="center">
   <img src="packaging/icons/ascii-wall.svg" width="128" alt="ASCII Wall Studio logo" />
 </p>
