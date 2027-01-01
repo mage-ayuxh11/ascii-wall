@@ -53,20 +53,23 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 
 ## Installation
 
-### Linux (Zero-Dependency One-Line Install — Prebuilt x86_64)
-No Rust toolchain or compiler needed:
+Download prebuilt releases from [**GitHub Releases (Latest)**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest) or choose a platform below:
+
+| Platform | Download / Install |
+| --- | --- |
+| **Linux (x86_64)** | `curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/ascii-wall/main/install.sh \| sh` · [Tarball (`ascii-wall-v0.3.0-linux-x86_64.tar.gz`)](https://github.com/mage-ayuxh11/ascii-wall/releases/download/v0.3.0/ascii-wall-v0.3.0-linux-x86_64.tar.gz) |
+| **Windows Installer (`.exe`)** | [Download `ascii-wall-v0.3.0-windows-x86_64-setup.exe`](https://github.com/mage-ayuxh11/ascii-wall/releases/download/v0.3.0/ascii-wall-v0.3.0-windows-x86_64-setup.exe) |
+| **Windows Portable (`.zip`)** | [Download `ascii-wall-v0.3.0-windows-x86_64-portable.zip`](https://github.com/mage-ayuxh11/ascii-wall/releases/download/v0.3.0/ascii-wall-v0.3.0-windows-x86_64-portable.zip) |
+| **KDE Plasma 6 Plugin** | [KDE Store (`local.ascii.wall`)](https://store.kde.org/p/2385970/) |
+
+### Linux Quick Install (Prebuilt, Zero Rust Needed)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mage-ayuxh11/ascii-wall/main/install.sh | sh
 ```
 Installs `ascii-wall` and `ascii-wall-studio` to `~/.local/bin/`, desktop icon/launcher and `shaders/ascii.wgsl` to `~/.local/share/`, and installs/upgrades the KDE Plasma 6 plugin (`plasma-plugin/`) automatically when `kpackagetool6` is present.
 
-### Quick Download Links & PowerShell (Windows / Plasma)
-
-1. **Direct Downloads:**
-   - **Linux (`*linux-x86_64.tar.gz`) & Windows 10 / 11 (`*setup.exe` / `*portable.zip`):** [**GitHub Releases (Latest)**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest)
-   - **KDE Plasma 6 Plugin (`local.ascii.wall`):** [**KDE Store**](https://store.kde.org/p/2385970/)
-
-2. **Windows PowerShell (Auto-Download Latest Assets):**
+### Windows PowerShell Quick Download (Optional)
+Run `ascii-wall-studio.exe` after downloading (both Windows builds bundle `ffmpeg.exe` and `ffprobe.exe` and support Win32 `Progman`/`WorkerW` on Windows 10 & Windows 11 24H2+, DirectX 12/Vulkan, Eco battery freeze, system tray, and optional Run-on-Startup):
 ```powershell
 # Latest Windows installer (*setup.exe)
 $u=(irm https://api.github.com/repos/mage-ayuxh11/ascii-wall/releases/latest).assets|? name -like '*setup.exe'|select -First 1 -Expand browser_download_url; iwr $u -OutFile ascii-wall-setup.exe
@@ -74,12 +77,6 @@ $u=(irm https://api.github.com/repos/mage-ayuxh11/ascii-wall/releases/latest).as
 # Latest Windows portable archive (*portable.zip)
 $u=(irm https://api.github.com/repos/mage-ayuxh11/ascii-wall/releases/latest).assets|? name -like '*portable.zip'|select -First 1 -Expand browser_download_url; iwr $u -OutFile ascii-wall-portable.zip
 ```
-
-### Windows 10 / 11
-Download the latest **`ascii-wall-*-windows-x86_64-setup.exe`** installer or **`ascii-wall-*-windows-x86_64-portable.zip`** from [**GitHub Releases**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest) (bundled with `ffmpeg.exe` and `ffprobe.exe` for out-of-the-box video playback). Run `ascii-wall-studio.exe`, pick a wallpaper, and click **Apply Wallpaper** (supports Win32 `Progman`/`WorkerW` on Windows 10 and Windows 11 24H2+, DirectX 12/Vulkan, **Pause video when desktop is covered**, **Auto Eco freeze on battery**, and optional Run-on-Startup in **Settings & Advanced**).
-
-### KDE Plasma 6 Plugin Only
-Install or update directly from the [**KDE Store**](https://store.kde.org/p/2385970/) (`Wallpaper -> Get New Plugins -> Search "ASCII Wall"`), or install from source with `kpackagetool6 --type Plasma/Wallpaper --upgrade plasma-plugin`.
 
 ## Build from Source (Optional)
 
