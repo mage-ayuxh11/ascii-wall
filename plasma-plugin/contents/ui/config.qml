@@ -25,6 +25,7 @@ Kirigami.FormLayout {
     property string cfg_TransitionType: "ascii_cascade"
     property alias cfg_TransitionDurationMs: transitionDurSpin.value
     property alias cfg_PauseWhenCovered: pauseCoveredCheck.checked
+    property alias cfg_AutoEcoOnBattery: autoEcoCheck.checked
     property string cfg_PerformanceMode: "balanced"
 
     property alias formLayout: root
@@ -153,7 +154,7 @@ Kirigami.FormLayout {
         Kirigami.FormData.label: "Performance:"
         readonly property var perfSlugs: ["eco", "balanced", "smooth"]
         model: [
-            "Eco — Old GPU (24 FPS, No Edges)",
+            "Eco — Static Video Freeze (0% GPU Idle)",
             "Balanced (30 FPS)",
             "Smooth (60 FPS)"
         ]
@@ -167,6 +168,12 @@ Kirigami.FormLayout {
         id: pauseCoveredCheck
         Kirigami.FormData.label: "Power Saver:"
         text: "Pause video when desktop is covered"
+    }
+
+    QQC2.CheckBox {
+        id: autoEcoCheck
+        Kirigami.FormData.label: ""
+        text: "Auto Eco freeze on battery or power saver"
     }
 
     QQC2.ToolButton {

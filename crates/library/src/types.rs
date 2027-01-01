@@ -190,6 +190,12 @@ pub struct LibraryStore {
     pub performance_mode: PerformanceMode,
     #[serde(default = "default_true")]
     pub pause_when_covered: bool,
+    #[serde(default = "default_true")]
+    pub auto_eco_on_battery: bool,
+    #[serde(default = "default_true")]
+    pub check_for_updates: bool,
+    #[serde(default)]
+    pub seeded_starters: bool,
     #[serde(default)]
     pub transition_nonce: u64,
     pub items: Vec<LibraryItem>,
@@ -202,6 +208,9 @@ impl Default for LibraryStore {
             gpu_backend: GpuBackend::Auto,
             performance_mode: PerformanceMode::Balanced,
             pause_when_covered: true,
+            auto_eco_on_battery: true,
+            check_for_updates: true,
+            seeded_starters: false,
             transition_nonce: 0,
             items: Vec::new(),
         }
@@ -228,6 +237,8 @@ pub struct ActiveWallpaperState {
     pub performance_mode: PerformanceMode,
     #[serde(default = "default_true")]
     pub pause_when_covered: bool,
+    #[serde(default = "default_true")]
+    pub auto_eco_on_battery: bool,
     #[serde(default)]
     pub transition_type: TransitionType,
     #[serde(default = "default_transition_ms")]

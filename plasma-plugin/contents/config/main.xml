@@ -66,6 +66,10 @@
       <label>Pause looping video when a maximized or fullscreen window covers this desktop</label>
       <default>true</default>
     </entry>
+    <entry name="AutoEcoOnBattery" type="Bool">
+      <label>Automatically freeze looping video on a static ASCII frame when on battery or power saver</label>
+      <default>true</default>
+    </entry>
     <entry name="PerformanceMode" type="String">
       <label>Performance profile (eco, balanced, smooth)</label>
       <default>balanced</default>

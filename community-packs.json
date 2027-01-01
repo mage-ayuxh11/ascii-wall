@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "packs": [
+    {
+      "id": "zenyxsa-zen-wallpaper-collection",
+      "name": "Zen Wallpaper Collection",
+      "owner": "zenyxsa",
+      "repo": "Zen-Wallpaper-Collection",
+      "branch": "main",
+      "root_path": "Wallpapers",
+      "description": "Curated collection of Anime, Cars, Aesthetic, Gaming, Scenery, and Misc wallpapers.",
+      "credit": "Curated by zenyxsa",
+      "repo_url": "https://github.com/zenyxsa/Zen-Wallpaper-Collection",
+      "official": true
+    }
+  ]
+}

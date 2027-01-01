@@ -322,10 +322,15 @@ impl PerformanceMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Eco => "Eco (Old GPU)",
+            Self::Eco => "Eco (Freeze)",
             Self::Balanced => "Balanced",
             Self::Smooth => "Smooth",
         }
+    }
+
+    /// Returns true if video playback should freeze on a single static ASCII frame.
+    pub const fn freezes_video(self) -> bool {
+        matches!(self, Self::Eco)
     }
 
     /// Target video frame rate cap for this profile.

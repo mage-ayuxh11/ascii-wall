@@ -1,0 +1,278 @@
+name: Community Packs Bot
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  approve-pack:
+    if: github.event.label.name == 'approved'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify and register community pack
+        id: process
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          SUPPORTED_EXTS = {
+              ".png", ".jpg", ".jpeg", ".webp", ".gif",
+              ".mp4", ".mkv", ".webm", ".mov", ".avi",
+          }
+
+          gh_token = os.environ["GH_TOKEN"]
+          repo_full = os.environ["REPO_FULL"]
+          issue_number = os.environ["ISSUE_NUMBER"]
+          issue_body = os.environ.get("ISSUE_BODY") or ""
+          labels = {lbl.strip().lower() for lbl in os.environ.get("ISSUE_LABELS", "").split(",") if lbl.strip()}
+
+          if "community-pack" not in labels and "### GitHub Repository URL" not in issue_body:
+              print("Not a community-pack submission; skipping.")
+              sys.exit(0)
+
+          def api_request(url, method="GET", payload=None):
+              headers = {
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {gh_token}",
+                  "User-Agent": "ascii-wall-community-bot",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              }
+              data = None
+              if payload is not None:
+                  data = json.dumps(payload).encode("utf-8")
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def comment_issue(message):
+              url = f"https://api.github.com/repos/{repo_full}/issues/{issue_number}/comments"
+              api_request(url, method="POST", payload={"body": message})
+
+          def close_issue():
+              url = f"https://api.github.com/repos/{repo_full}/issues/{issue_number}"
+              api_request(url, method="PATCH", payload={"state": "closed", "state_reason": "completed"})
+
+          def parse_form_fields(body):
+              fields = {}
+              current = None
+              buf = []
+              for line in body.splitlines():
+                  if line.startswith("### "):
+                      if current is not None:
+                          fields[current] = "\n".join(buf).strip()
+                      current = line[4:].strip()
+                      buf = []
+                  else:
+                      buf.append(line)
+              if current is not None:
+                  fields[current] = "\n".join(buf).strip()
+              return fields
+
+          def clean_field(val):
+              if not val or val.strip() == "_No response_":
+                  return ""
+              return val.strip()
+
+          fields = parse_form_fields(issue_body)
+          raw_url = clean_field(fields.get("GitHub Repository URL", ""))
+          pack_name = clean_field(fields.get("Pack Name", ""))
+          raw_root = clean_field(fields.get("Wallpaper Folder Path (Optional)", ""))
+          description = clean_field(fields.get("Short Description", ""))
+
+          match = re.match(
+              r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+              raw_url,
+          )
+          if not match:
+              comment_issue(
+                  "Verification failed: please provide a valid public `https://github.com/<owner>/<repo>` URL."
+              )
+              sys.exit(1)
+
+          owner_in, repo_in = match.group(1), match.group(2)
+          if owner_in in (".", "..") or repo_in in (".", ".."):
+              comment_issue("Verification failed: invalid repository owner or name.")
+              sys.exit(1)
+
+          root_path = raw_root.strip("/")
+          if ".." in root_path.split("/") or "\\" in root_path:
+              comment_issue("Verification failed: invalid wallpaper folder path.")
+              sys.exit(1)
+
+          try:
+              repo_meta = api_request(f"https://api.github.com/repos/{owner_in}/{repo_in}")
+          except urllib.error.HTTPError as err:
+              comment_issue(f"Verification failed: unable to read repository metadata (HTTP {err.code}).")
+              sys.exit(1)
+
+          if repo_meta.get("private", True):
+              comment_issue("Verification failed: repository must be public.")
+              sys.exit(1)
+
+          owner = repo_meta["owner"]["login"]
+          repo_name = repo_meta["name"]
+          branch = repo_meta.get("default_branch") or "main"
+          html_url = repo_meta.get("html_url") or f"https://github.com/{owner}/{repo_name}"
+
+          try:
+              tree_data = api_request(
+                  f"https://api.github.com/repos/{owner}/{repo_name}/git/trees/{urllib.parse.quote(branch)}?recursive=1"
+              )
+          except urllib.error.HTTPError as err:
+              comment_issue(f"Verification failed: unable to inspect repository file tree (HTTP {err.code}).")
+              sys.exit(1)
+
+          media_count = 0
+          prefix = f"{root_path}/" if root_path else ""
+          for node in tree_data.get("tree", []):
+              if node.get("type") != "blob":
+                  continue
+              p = node.get("path", "")
+              if prefix and not p.startswith(prefix):
+                  continue
+              _, ext = os.path.splitext(p.lower())
+              if ext in SUPPORTED_EXTS:
+                  media_count += 1
+
+          if media_count == 0:
+              scope = f"`{root_path}`" if root_path else "the repository root"
+              comment_issue(
+                  f"Verification failed: no supported image or video files found under {scope} on branch `{branch}`."
+              )
+              sys.exit(1)
+
+          with open("community-packs.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+
+          packs = manifest.setdefault("packs", [])
+          for existing in packs:
+              if (
+                  existing.get("owner", "").lower() == owner.lower()
+                  and existing.get("repo", "").lower() == repo_name.lower()
+              ):
+                  comment_issue(
+                      f"Pack `{owner}/{repo_name}` is already present in `community-packs.json`. Closing issue."
+                  )
+                  close_issue()
+                  sys.exit(0)
+
+          raw_id = f"{owner}-{repo_name}".lower()
+          pack_id = re.sub(r"[^a-z0-9-]+", "-", raw_id).strip("-")
+          if not pack_name:
+              pack_name = repo_name.replace("-", " ").replace("_", " ")
+          if not description:
+              description = (repo_meta.get("description") or f"Community wallpaper pack from {owner}/{repo_name}.")
+          pack_name = pack_name[:80]
+          description = description[:240]
+
+          packs.append({
+              "id": pack_id,
+              "name": pack_name,
+              "owner": owner,
+              "repo": repo_name,
+              "branch": branch,
+              "root_path": root_path,
+              "description": description,
+              "credit": f"Curated by {owner}",
+              "repo_url": html_url,
+              "official": False,
+          })
+
+          with open("community-packs.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("updated=true\n")
+              out.write(f"pack_label={owner}/{repo_name}\n")
+              out.write(f"media_count={media_count}\n")
+          PY
+
+      - name: Commit and push updated community-packs.json
+        if: steps.process.outputs.updated == 'true'
+        env:
+          PACK_LABEL: ${{ steps.process.outputs.pack_label }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add community-packs.json
+          if ! git diff --cached --quiet; then
+            git commit -m "community: add ${PACK_LABEL}"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Comment and close issue
+        if: steps.process.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PACK_LABEL: ${{ steps.process.outputs.pack_label }}
+          MEDIA_COUNT: ${{ steps.process.outputs.media_count }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          gh_token = os.environ["GH_TOKEN"]
+          repo_full = os.environ["REPO_FULL"]
+          issue_number = os.environ["ISSUE_NUMBER"]
+          pack_label = os.environ["PACK_LABEL"]
+          media_count = os.environ["MEDIA_COUNT"]
+          owner = pack_label.split("/", 1)[0]
+
+          def api_request(url, method, payload):
+              req = urllib.request.Request(
+                  url,
+                  data=json.dumps(payload).encode("utf-8"),
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {gh_token}",
+                      "Content-Type": "application/json",
+                      "User-Agent": "ascii-wall-community-bot",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+                  method=method,
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          api_request(
+              f"https://api.github.com/repos/{repo_full}/issues/{issue_number}/comments",
+              "POST",
+              {
+                  "body": (
+                      f"Verified **{media_count}** wallpaper file(s) in `{pack_label}`.\n\n"
+                      f"Added to `community-packs.json` with credit **Curated by {owner}**. "
+                      "It will appear automatically in ASCII Wall Studio's Community tab."
+                  )
+              },
+          )
+          api_request(
+              f"https://api.github.com/repos/{repo_full}/issues/{issue_number}",
+              "PATCH",
+              {"state": "closed", "state_reason": "completed"},
+          )
+          PY

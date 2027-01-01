@@ -184,6 +184,7 @@ impl ApplicationHandler for WindowedApp {
             }
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
         } else if is_video {
+            self.media.set_video_paused(false);
             if now >= self.next_tick {
                 self.next_tick = now + self.frame_interval;
                 state.window.request_redraw();

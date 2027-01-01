@@ -127,6 +127,7 @@ pub fn build_plasma_evaluate_script(
             "    d.writeConfig(\"TransitionPosterPath\", {poster});\n",
             "    d.writeConfig(\"TransitionNonce\", {nonce});\n",
             "    d.writeConfig(\"PauseWhenCovered\", {pause_covered});\n",
+            "    d.writeConfig(\"AutoEcoOnBattery\", {auto_eco});\n",
             "    d.writeConfig(\"PerformanceMode\", {perf_mode});\n",
             "    d.writeConfig(\"VideoFpsCap\", {fps_cap});\n",
             "    d.reloadConfig();\n",
@@ -147,6 +148,7 @@ pub fn build_plasma_evaluate_script(
         poster = poster_json,
         nonce = nonce,
         pause_covered = mgr.store.pause_when_covered,
+        auto_eco = mgr.store.auto_eco_on_battery,
         perf_mode = perf_json,
         fps_cap = fps_cap,
     )
@@ -267,12 +269,17 @@ fn build_daemon_args(
         cfg.charset.into(),
         "--shader".into(),
         mgr.shader_path().as_os_str().to_os_string(),
+        "--performance-mode".into(),
+        mgr.store.performance_mode.slug().into(),
     ];
     if mgr.store.performance_mode == PerformanceMode::Eco {
         args.push("--no-edges".into());
     }
     if mgr.store.pause_when_covered {
         args.push("--pause-when-covered".into());
+    }
+    if !mgr.store.auto_eco_on_battery {
+        args.push("--no-auto-eco".into());
     }
     args
 }
@@ -465,6 +472,7 @@ mod tests {
         assert!(script.contains("d.writeConfig(\"TransitionDurationMs\", 1100);"));
         assert!(script.contains("d.writeConfig(\"TransitionNonce\", 7);"));
         assert!(script.contains("d.writeConfig(\"PauseWhenCovered\", true);"));
+        assert!(script.contains("d.writeConfig(\"AutoEcoOnBattery\", true);"));
         assert!(script.contains("d.writeConfig(\"PerformanceMode\", \"balanced\");"));
         assert!(script.contains("d.writeConfig(\"VideoFpsCap\", 30);"));
         assert!(!script.contains("\"\"/tmp"));

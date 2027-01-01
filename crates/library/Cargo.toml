@@ -11,6 +11,8 @@ dirs = "6.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 log = "0.4"
 media-decode = { path = "../media-decode" }
+percent-encoding = "2.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+ureq = { version = "3.6", default-features = false, features = ["rustls", "gzip"] }

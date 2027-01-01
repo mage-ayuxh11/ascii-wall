@@ -1,13 +1,28 @@
+pub mod community;
 pub mod error;
+pub mod starters;
 pub mod store;
 pub mod types;
+pub mod updates;
 pub mod video_cli;
 
+pub use community::{
+    build_share_issue_url, download_wallpaper_cached, ensure_cached_video_thumbnail,
+    extract_categories, fetch_or_create_image_thumbnail, fetch_or_create_video_thumbnail,
+    fetch_pack_wallpapers, load_cached_pack_tree, load_offline_packs, resolve_custom_github_repo,
+    safe_cached_wallpaper_path, safe_community_thumb_path, save_custom_packs, sync_manifest,
+    validate_github_web_url, CommunityError, CommunityPack, CommunityWallpaper,
+};
 pub use error::LibraryError;
+pub use starters::ensure_starter_wallpapers;
 pub use store::LibraryManager;
 pub use types::{
     ActiveWallpaperState, DetailPreset, GpuBackend, LibraryItem, LibraryStore, ManualOverrides,
     MediaType, LIBRARY_SCHEMA_VERSION,
+};
+pub use updates::{
+    cached_available_update, check_for_updates_now, dismiss_update_tag, is_newer_version,
+    needs_daily_update_check, validate_release_url, AvailableUpdate,
 };
 
 #[cfg(test)]

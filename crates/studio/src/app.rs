@@ -1,43 +1,53 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use core_render::{
-    CellSize, ColorMode, PerformanceMode, RgbaFrame, StylePreset, TransitionPreviewRenderer,
-    TransitionType,
+    detect_power_state, CellSize, ColorMode, PerformanceMode, PowerState, RgbaFrame, StylePreset,
+    TransitionPreviewRenderer, TransitionType,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 #[cfg(target_os = "linux")]
 use library::GpuBackend;
-use library::{DetailPreset, LibraryItem, LibraryManager, ManualOverrides, MediaType};
+use library::{
+    cached_available_update, check_for_updates_now, dismiss_update_tag,
+    ensure_starter_wallpapers, needs_daily_update_check, save_custom_packs, validate_release_url,
+    AvailableUpdate, DetailPreset, LibraryItem, LibraryManager, ManualOverrides, MediaType,
+};
 
 use crate::apply::apply_wallpaper;
+use crate::community_ui::{
+    draw_community_inspector, draw_community_panel, open_github_url_safely, CommunityEvent,
+    CommunityGridAction, CommunityInspectorAction, CommunityState, DownloadGoal,
+};
 use crate::APP_ICON_PNG;
 
 // Studio color system (#09090B obsidian + #38BDF8 ice-cyan + #F4F4F5 high-contrast primary)
-const BG_WINDOW: Color32 = Color32::from_rgb(9, 9, 11);
-const BG_PANEL: Color32 = Color32::from_rgb(17, 18, 23);
-const BG_TRACK: Color32 = Color32::from_rgb(12, 13, 17);
-const BG_CARD: Color32 = Color32::from_rgb(22, 24, 31);
-const BG_CARD_HOVER: Color32 = Color32::from_rgb(28, 31, 40);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(36, 39, 49);
-const BORDER_HOVER: Color32 = Color32::from_rgb(56, 61, 77);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245);
-const TEXT_MUTED: Color32 = Color32::from_rgb(142, 149, 165);
-const CTA_FILL: Color32 = Color32::from_rgb(244, 244, 245);
-const CTA_FILL_HOVER: Color32 = Color32::from_rgb(228, 228, 231);
-const CTA_TEXT: Color32 = Color32::from_rgb(9, 9, 11);
-const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
-const ACCENT_CYAN_TINT: Color32 = Color32::from_rgb(17, 36, 51);
-const ACCENT_CYAN_TEXT: Color32 = Color32::from_rgb(125, 211, 252);
-const DANGER_RED: Color32 = Color32::from_rgb(239, 68, 68);
-const DANGER_RED_BG: Color32 = Color32::from_rgb(38, 18, 21);
+pub(crate) const BG_WINDOW: Color32 = Color32::from_rgb(9, 9, 11);
+pub(crate) const BG_PANEL: Color32 = Color32::from_rgb(17, 18, 23);
+pub(crate) const BG_TRACK: Color32 = Color32::from_rgb(12, 13, 17);
+pub(crate) const BG_CARD: Color32 = Color32::from_rgb(22, 24, 31);
+pub(crate) const BG_CARD_HOVER: Color32 = Color32::from_rgb(28, 31, 40);
+pub(crate) const BORDER_SUBTLE: Color32 = Color32::from_rgb(36, 39, 49);
+pub(crate) const BORDER_HOVER: Color32 = Color32::from_rgb(56, 61, 77);
+pub(crate) const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 245);
+pub(crate) const TEXT_MUTED: Color32 = Color32::from_rgb(142, 149, 165);
+pub(crate) const CTA_FILL: Color32 = Color32::from_rgb(244, 244, 245);
+pub(crate) const CTA_FILL_HOVER: Color32 = Color32::from_rgb(228, 228, 231);
+pub(crate) const CTA_TEXT: Color32 = Color32::from_rgb(9, 9, 11);
+pub(crate) const ACCENT_CYAN: Color32 = Color32::from_rgb(56, 189, 248);
+pub(crate) const ACCENT_CYAN_TINT: Color32 = Color32::from_rgb(17, 36, 51);
+pub(crate) const ACCENT_CYAN_TEXT: Color32 = Color32::from_rgb(125, 211, 252);
+pub(crate) const DANGER_RED: Color32 = Color32::from_rgb(239, 68, 68);
+pub(crate) const DANGER_RED_BG: Color32 = Color32::from_rgb(38, 18, 21);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum MediaFilter {
     All,
     Images,
     Videos,
+    Community,
 }
 
 struct CachedTexture {
@@ -60,6 +70,11 @@ struct ToastState {
     created_at: Instant,
 }
 
+struct UpdateCheckOutcome {
+    manual: bool,
+    result: Result<Option<AvailableUpdate>, String>,
+}
+
 pub struct StudioApp {
     library: LibraryManager,
     selected_id: Option<String>,
@@ -77,6 +92,13 @@ pub struct StudioApp {
     apply_pulse_started: Option<Instant>,
     toast: Option<ToastState>,
     random_seed: u64,
+    community: CommunityState,
+    power_state: PowerState,
+    last_power_poll: Instant,
+    available_update: Option<AvailableUpdate>,
+    checking_updates: bool,
+    update_tx: mpsc::Sender<UpdateCheckOutcome>,
+    update_rx: mpsc::Receiver<UpdateCheckOutcome>,
 }
 
 impl StudioApp {
@@ -84,7 +106,15 @@ impl StudioApp {
         configure_theme(&cc.egui_ctx);
         let logo_tex = load_logo_texture(&cc.egui_ctx);
 
-        let library = LibraryManager::open_default()?;
+        let mut library = LibraryManager::open_default()?;
+        if let Err(err) = ensure_starter_wallpapers(&mut library) {
+            log::warn!("failed to seed starter wallpapers: {err}");
+        }
+        let community = CommunityState::new(&library);
+        let power_state = detect_power_state();
+        let current_ver = env!("CARGO_PKG_VERSION");
+        let available_update = cached_available_update(library.state_dir(), current_ver);
+        let (update_tx, update_rx) = mpsc::channel();
         let active_id = library.load_active_state().map(|s| s.item_id);
         let selected_id = active_id
             .clone()
@@ -98,7 +128,7 @@ impl StudioApp {
                 .map(|i| (i.thumb_orig_path.clone(), i.style.color_mode()))
         });
 
-        Ok(Self {
+        let mut app = Self {
             library,
             selected_id,
             active_id,
@@ -115,7 +145,67 @@ impl StudioApp {
             apply_pulse_started: None,
             toast: None,
             random_seed: 1,
-        })
+            community,
+            power_state,
+            last_power_poll: Instant::now(),
+            available_update,
+            checking_updates: false,
+            update_tx,
+            update_rx,
+        };
+
+        if app.library.store.check_for_updates
+            && needs_daily_update_check(app.library.state_dir())
+        {
+            app.trigger_update_check(false);
+        }
+
+        Ok(app)
+    }
+
+    fn trigger_update_check(&mut self, manual: bool) {
+        if self.checking_updates {
+            return;
+        }
+        self.checking_updates = true;
+        let state_dir = self.library.state_dir().to_path_buf();
+        let tx = self.update_tx.clone();
+        std::thread::spawn(move || {
+            let result = check_for_updates_now(&state_dir, env!("CARGO_PKG_VERSION"), manual);
+            let _ = tx.send(UpdateCheckOutcome { manual, result });
+        });
+    }
+
+    fn poll_update_check(&mut self, ctx: &egui::Context) {
+        while let Ok(outcome) = self.update_rx.try_recv() {
+            self.checking_updates = false;
+            ctx.request_repaint();
+            match outcome.result {
+                Ok(Some(upd)) => {
+                    let tag = upd.tag.clone();
+                    self.available_update = Some(upd);
+                    if outcome.manual {
+                        self.set_status(format!("Update available: {tag}"), false);
+                    }
+                }
+                Ok(None) => {
+                    if outcome.manual {
+                        self.set_status(
+                            format!("You're up to date (v{})", env!("CARGO_PKG_VERSION")),
+                            false,
+                        );
+                    }
+                }
+                Err(err) => {
+                    // Automatic startup checks fail completely silently when offline/rate-limited.
+                    if outcome.manual {
+                        self.set_status(format!("Update check failed: {err}"), true);
+                    } else {
+                        log::debug!("silent background update check skipped: {err}");
+                    }
+                }
+            }
+        }
     }
 
     fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
@@ -293,28 +383,7 @@ impl StudioApp {
         ctx: &egui::Context,
         path: &Path,
     ) -> Option<egui::TextureId> {
-        if let Some(cached) = self.textures.get(path) {
-            if cached.version == self.thumb_epoch {
-                return Some(cached.handle.id());
-            }
-        }
-        let img = image::open(path).ok()?.to_rgba8();
-        let size = [img.width() as usize, img.height() as usize];
-        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-        let handle = ctx.load_texture(
-            format!("thumb:{}:{}", path.display(), self.thumb_epoch),
-            color_img,
-            egui::TextureOptions::LINEAR,
-        );
-        let id = handle.id();
-        self.textures.insert(
-            path.to_path_buf(),
-            CachedTexture {
-                version: self.thumb_epoch,
-                handle,
-            },
-        );
-        Some(id)
+        lookup_texture_cached(&mut self.textures, self.thumb_epoch, ctx, path)
     }
 
     fn media_counts(&self) -> (usize, usize, usize) {
@@ -337,7 +406,7 @@ impl StudioApp {
             .items
             .iter()
             .filter(|item| match self.filter {
-                MediaFilter::All => true,
+                MediaFilter::All | MediaFilter::Community => true,
                 MediaFilter::Images => item.media_type == MediaType::Image,
                 MediaFilter::Videos => item.media_type == MediaType::Video,
             })
@@ -385,6 +454,47 @@ impl StudioApp {
                                 .color(TEXT_PRIMARY),
                         );
                         draw_pill_badge(ui, "Studio", BG_CARD, BORDER_SUBTLE, TEXT_MUTED, false);
+                        if let Some(upd) = self.available_update.clone() {
+                            let upd_btn = egui::Button::new(
+                                RichText::new(format!("Update {} >", upd.tag))
+                                    .size(11.5)
+                                    .color(ACCENT_CYAN_TEXT),
+                            )
+                            .fill(ACCENT_CYAN_TINT)
+                            .stroke(Stroke::new(1.0, ACCENT_CYAN))
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(egui::vec2(0.0, 24.0));
+                            if ui
+                                .add(upd_btn)
+                                .on_hover_text("Open GitHub release page")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                if validate_release_url(&upd.url) {
+                                    if let Err(err) = open_github_url_safely(&upd.url) {
+                                        self.set_status(err, true);
+                                    }
+                                } else {
+                                    self.set_status("Blocked untrusted release URL", true);
+                                }
+                            }
+                            let dismiss_btn = egui::Button::new(
+                                RichText::new("×").size(12.0).color(TEXT_MUTED),
+                            )
+                            .fill(BG_CARD)
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(egui::vec2(20.0, 24.0));
+                            if ui
+                                .add(dismiss_btn)
+                                .on_hover_text("Dismiss update notification")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                dismiss_update_tag(self.library.state_dir(), &upd.tag);
+                                self.available_update = None;
+                            }
+                        }
                         left_end_x = ui.min_rect().right();
                     });
 
@@ -455,14 +565,15 @@ impl StudioApp {
 
                     // Center zone: segmented filter pill track centered cleanly in remaining space.
                     let center_avail = (right_start_x - left_end_x - 24.0).max(0.0);
-                    if center_avail >= 210.0 {
+                    if center_avail >= 240.0 {
+                        let half_w = (center_avail.min(396.0) * 0.5).max(120.0);
                         let center_x = full_rect.center().x.clamp(
-                            left_end_x + 12.0 + 130.0,
-                            (right_start_x - 12.0 - 130.0).max(left_end_x + 12.0 + 130.0),
+                            left_end_x + 12.0 + half_w,
+                            (right_start_x - 12.0 - half_w).max(left_end_x + 12.0 + half_w),
                         );
                         let center_rect = egui::Rect::from_center_size(
                             egui::pos2(center_x, full_rect.center().y),
-                            egui::vec2(center_avail.min(280.0), 34.0),
+                            egui::vec2(center_avail.min(396.0), 34.0),
                         );
                         ui.scope_builder(egui::UiBuilder::new().max_rect(center_rect), |ui| {
                             ui.centered_and_justified(|ui| {
@@ -473,11 +584,13 @@ impl StudioApp {
                                     .inner_margin(Margin::same(3))
                                     .show(ui, |ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
+                                        ui.spacing_mut().button_padding = egui::vec2(10.0, 4.0);
                                         ui.horizontal(|ui| {
-                                            for (filter, label, count) in [
-                                                (MediaFilter::All, "All", total_count),
-                                                (MediaFilter::Images, "Images", img_count),
-                                                (MediaFilter::Videos, "Videos", vid_count),
+                                            for (filter, text) in [
+                                                (MediaFilter::All, format!("All {total_count}")),
+                                                (MediaFilter::Images, format!("Images {img_count}")),
+                                                (MediaFilter::Videos, format!("Videos {vid_count}")),
+                                                (MediaFilter::Community, "Community".to_string()),
                                             ] {
                                                 let active = self.filter == filter;
                                                 let (fill, stroke_col, text_col) = if active {
@@ -489,7 +602,6 @@ impl StudioApp {
                                                 } else {
                                                     (Color32::TRANSPARENT, Color32::TRANSPARENT, TEXT_MUTED)
                                                 };
-                                                let text = format!("{label} {count}");
                                                 let btn = egui::Button::new(
                                                     RichText::new(text)
                                                         .size(12.5)
@@ -498,13 +610,17 @@ impl StudioApp {
                                                 .fill(fill)
                                                 .stroke(Stroke::new(1.0, stroke_col))
                                                 .corner_radius(CornerRadius::same(6))
-                                                .min_size(egui::vec2(64.0, 26.0));
+                                                .min_size(egui::vec2(0.0, 26.0));
                                                 if ui
                                                     .add(btn)
                                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                                     .clicked()
                                                 {
                                                     self.filter = filter;
+                                                    if filter == MediaFilter::Community {
+                                                        self.community
+                                                            .ensure_initial_sync(&self.library);
+                                                    }
                                                 }
                                             }
                                         });
@@ -1094,6 +1210,38 @@ impl StudioApp {
                                 metadata_changed = true;
                             }
 
+                            if ui
+                                .checkbox(
+                                    &mut self.library.store.auto_eco_on_battery,
+                                    "Auto Eco freeze on battery / power saver",
+                                )
+                                .changed()
+                            {
+                                metadata_changed = true;
+                            }
+
+                            let eco_active = self.library.store.performance_mode == PerformanceMode::Eco
+                                || (self.library.store.auto_eco_on_battery
+                                    && self.power_state.is_eco_trigger());
+                            if eco_active {
+                                ui.add_space(4.0);
+                                let reason = if self.power_state.on_battery {
+                                    "ON BATTERY · ECO VIDEO FREEZE (0% GPU IDLE)"
+                                } else if self.power_state.battery_saver {
+                                    "POWER SAVER · ECO VIDEO FREEZE (0% GPU IDLE)"
+                                } else {
+                                    "ECO MODE · VIDEO FREEZE (0% GPU IDLE)"
+                                };
+                                draw_pill_badge(
+                                    ui,
+                                    reason,
+                                    ACCENT_CYAN_TINT,
+                                    ACCENT_CYAN,
+                                    ACCENT_CYAN_TEXT,
+                                    true,
+                                );
+                            }
+
                             #[cfg(target_os = "windows")]
                             {
                                 let mut run_startup = crate::apply::is_windows_startup_enabled();
@@ -1110,6 +1258,37 @@ impl StudioApp {
                                         Some(&item),
                                     );
                                 }
+                            }
+
+                            ui.add_space(8.0);
+                            if ui
+                                .checkbox(
+                                    &mut self.library.store.check_for_updates,
+                                    "Check for updates automatically (daily)",
+                                )
+                                .changed()
+                            {
+                                metadata_changed = true;
+                            }
+
+                            let check_btn = egui::Button::new(
+                                RichText::new(if self.checking_updates {
+                                    "Checking for Updates…"
+                                } else {
+                                    "Check for Updates"
+                                })
+                                .size(12.0)
+                                .color(TEXT_PRIMARY),
+                            )
+                            .fill(BG_CARD)
+                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui
+                                .add_enabled(!self.checking_updates, check_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.trigger_update_check(true);
                             }
 
                             ui.add_space(8.0);
@@ -1567,12 +1746,115 @@ impl StudioApp {
                     });
             });
     }
+    fn handle_community_events(&mut self, ctx: &egui::Context) {
+        let events = self.community.drain_events(&self.library);
+        if !events.is_empty() {
+            ctx.request_repaint();
+        }
+        for ev in events {
+            match ev {
+                CommunityEvent::ManifestLoaded {
+                    warning: Some(w), ..
+                } => {
+                    self.set_status(w, false);
+                }
+                CommunityEvent::ManifestLoaded { warning: None, .. } => {}
+                CommunityEvent::TreeLoaded {
+                    result: Err(err), ..
+                } => {
+                    self.set_status(format!("Community sync failed: {err}"), true);
+                }
+                CommunityEvent::TreeLoaded { result: Ok(_), .. } => {}
+                CommunityEvent::CustomRepoResolved { result: Ok(pack) } => {
+                    self.set_status(format!("Added repository {} ({})", pack.name, pack.credit), false);
+                }
+                CommunityEvent::CustomRepoResolved { result: Err(err) } => {
+                    self.set_status(format!("Invalid GitHub repo: {err}"), true);
+                }
+                CommunityEvent::WallpaperDownloaded {
+                    wallpaper,
+                    result: Ok(cached_path),
+                    goal,
+                } => match goal {
+                    DownloadGoal::PreviewOnly => {
+                        self.set_status(
+                            format!("Cached video preview for {}", wallpaper.name),
+                            false,
+                        );
+                    }
+                    DownloadGoal::ImportOnly => {
+                        self.import_cached_community_wallpaper(&wallpaper, &cached_path, false);
+                    }
+                    DownloadGoal::ImportAndApply => {
+                        self.import_cached_community_wallpaper(&wallpaper, &cached_path, true);
+                    }
+                },
+                CommunityEvent::WallpaperDownloaded {
+                    wallpaper,
+                    result: Err(err),
+                    ..
+                } => {
+                    self.set_status(format!("Failed to download {}: {err}", wallpaper.name), true);
+                }
+                CommunityEvent::ThumbReady { .. } => {}
+            }
+        }
+    }
+
+    fn import_cached_community_wallpaper(
+        &mut self,
+        wallpaper: &library::CommunityWallpaper,
+        cached_path: &Path,
+        auto_apply: bool,
+    ) {
+        match self.library.import_path(cached_path) {
+            Ok(item) => {
+                let item_id = item.id.clone();
+                if let Some(slot) = self.library.store.items.iter_mut().find(|i| i.id == item_id) {
+                    if slot.title.is_empty() {
+                        slot.title = wallpaper.name.clone();
+                    }
+                }
+                let _ = self.library.save();
+                self.selected_id = Some(item_id.clone());
+                self.thumb_epoch += 1;
+
+                if auto_apply {
+                    self.apply_pulse_started = Some(Instant::now());
+                    match apply_wallpaper(&mut self.library, &item_id) {
+                        Ok(msg) => {
+                            self.active_id = Some(item_id);
+                            self.set_status(msg, false);
+                        }
+                        Err(err) => {
+                            self.set_status(format!("Apply failed: {err}"), true);
+                        }
+                    }
+                } else {
+                    self.set_status(format!("Downloaded & imported {}", wallpaper.name), false);
+                }
+            }
+            Err(err) => {
+                self.set_status(format!("Import failed: {err}"), true);
+            }
+        }
+    }
 }
 
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.step_preview_transition(&ctx);
+
+        if self.last_power_poll.elapsed() >= Duration::from_secs(4) {
+            self.last_power_poll = Instant::now();
+            self.power_state = detect_power_state();
+        }
+        self.poll_update_check(&ctx);
+        if self.checking_updates {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        self.handle_community_events(&ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -1587,8 +1869,122 @@ impl eframe::App for StudioApp {
         }
 
         self.draw_top_bar(ui);
-        self.draw_inspector(ui);
-        self.draw_grid(ui);
+        if self.filter == MediaFilter::Community {
+            if self.community.loading_manifest
+                || self.community.loading_tree
+                || self.community.resolving_repo
+                || self.community.downloading_key.is_some()
+                || self.community.has_pending_thumbs()
+            {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            let thumb_epoch = self.thumb_epoch;
+            let textures = &mut self.textures;
+            let mut tex_lookup = |c: &egui::Context, p: &Path| {
+                lookup_texture_cached(textures, thumb_epoch, c, p)
+            };
+            let insp_action = draw_community_inspector(
+                ui,
+                &ctx,
+                &mut self.community,
+                &self.library,
+                &mut tex_lookup,
+            );
+            let grid_action = draw_community_panel(
+                ui,
+                &ctx,
+                &mut self.community,
+                &self.library,
+                &self.search,
+                &mut tex_lookup,
+            );
+
+            if let Some(act) = insp_action {
+                match act {
+                    CommunityInspectorAction::Download { wallpaper, goal } => {
+                        self.community
+                            .trigger_download(&self.library, wallpaper, goal);
+                    }
+                    CommunityInspectorAction::ImportAndApplyCached {
+                        wallpaper,
+                        cached_path,
+                        auto_apply,
+                    } => {
+                        self.import_cached_community_wallpaper(
+                            &wallpaper,
+                            &cached_path,
+                            auto_apply,
+                        );
+                    }
+                    CommunityInspectorAction::SelectLocalItem(id) => {
+                        self.selected_id = Some(id);
+                        self.filter = MediaFilter::All;
+                    }
+                    CommunityInspectorAction::OpenGithubUrl(url) => {
+                        if let Err(err) = open_github_url_safely(&url) {
+                            self.set_status(err, true);
+                        }
+                    }
+                }
+            }
+
+            match grid_action {
+                CommunityGridAction::None => {}
+                CommunityGridAction::Select(w) => {
+                    self.community.selected_wallpaper = Some(w);
+                }
+                CommunityGridAction::Download { wallpaper, goal } => {
+                    self.community.selected_wallpaper = Some(wallpaper.clone());
+                    self.community
+                        .trigger_download(&self.library, wallpaper, goal);
+                }
+                CommunityGridAction::ImportCached {
+                    wallpaper,
+                    cached_path,
+                    auto_apply,
+                } => {
+                    self.community.selected_wallpaper = Some(wallpaper.clone());
+                    self.import_cached_community_wallpaper(&wallpaper, &cached_path, auto_apply);
+                }
+                CommunityGridAction::SelectLocal(id) => {
+                    self.selected_id = Some(id);
+                    self.filter = MediaFilter::All;
+                }
+                CommunityGridAction::RefreshSelectedPack => {
+                    if let Some(pack) = self.community.selected_pack().cloned() {
+                        self.community.trigger_tree_fetch(&self.library, pack, true);
+                    }
+                }
+                CommunityGridAction::SyncManifest => {
+                    self.community.trigger_manifest_sync(&self.library);
+                    if let Some(pack) = self.community.selected_pack().cloned() {
+                        self.community.trigger_tree_fetch(&self.library, pack, true);
+                    }
+                }
+                CommunityGridAction::RemoveCustomPack(id) => {
+                    self.community.packs.retain(|p| p.id != id);
+                    let _ = save_custom_packs(self.library.data_dir(), &self.community.packs);
+                    self.community.selected_pack_id =
+                        self.community.packs.first().map(|p| p.id.clone());
+                    self.community.selected_category = None;
+                    self.community.selected_wallpaper = None;
+                    if let Some(pack) = self.community.selected_pack().cloned() {
+                        self.community
+                            .trigger_tree_fetch(&self.library, pack, false);
+                    } else {
+                        self.community.items.clear();
+                    }
+                }
+                CommunityGridAction::OpenUrl(url) => {
+                    if let Err(err) = open_github_url_safely(&url) {
+                        self.set_status(err, true);
+                    }
+                }
+            }
+        } else {
+            self.draw_inspector(ui);
+            self.draw_grid(ui);
+        }
         self.draw_toast(&ctx);
     }
 }
@@ -1626,7 +2022,37 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("studio_logo", color_img, egui::TextureOptions::LINEAR))
 }
 
-fn draw_section_heading(ui: &mut egui::Ui, label: &str) {
+fn lookup_texture_cached(
+    textures: &mut HashMap<PathBuf, CachedTexture>,
+    thumb_epoch: u64,
+    ctx: &egui::Context,
+    path: &Path,
+) -> Option<egui::TextureId> {
+    if let Some(cached) = textures.get(path) {
+        if cached.version == thumb_epoch {
+            return Some(cached.handle.id());
+        }
+    }
+    let img = image::open(path).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let handle = ctx.load_texture(
+        format!("thumb:{}:{}", path.display(), thumb_epoch),
+        color_img,
+        egui::TextureOptions::LINEAR,
+    );
+    let id = handle.id();
+    textures.insert(
+        path.to_path_buf(),
+        CachedTexture {
+            version: thumb_epoch,
+            handle,
+        },
+    );
+    Some(id)
+}
+
+pub(crate) fn draw_section_heading(ui: &mut egui::Ui, label: &str) {
     let spaced: String = label
         .chars()
         .map(|c| c.to_string())
@@ -1640,7 +2066,7 @@ fn draw_section_heading(ui: &mut egui::Ui, label: &str) {
     );
 }
 
-fn draw_pill_badge(
+pub(crate) fn draw_pill_badge(
     ui: &mut egui::Ui,
     text: &str,
     fill: Color32,
@@ -1662,7 +2088,7 @@ fn draw_pill_badge(
         });
 }
 
-fn draw_choice_pill(
+pub(crate) fn draw_choice_pill(
     ui: &mut egui::Ui,
     label: &str,
     active: bool,
@@ -1683,7 +2109,7 @@ fn draw_choice_pill(
         .clicked()
 }
 
-fn paint_overlay_pill(
+pub(crate) fn paint_overlay_pill(
     painter: &egui::Painter,
     min: egui::Pos2,
     text: &str,
@@ -1707,7 +2133,7 @@ fn paint_overlay_pill(
     painter.galley(rect.min + egui::vec2(6.0, 3.0), galley, fg);
 }
 
-fn clean_display_title(raw: &str) -> String {
+pub(crate) fn clean_display_title(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     for suffix in [".1920x1080", ".3840x2160", ".2560x1440", ".1280x720", "_1920x1080"] {
         if let Some(stripped) = s.strip_suffix(suffix) {

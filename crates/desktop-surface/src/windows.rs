@@ -2,7 +2,7 @@ use std::ptr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use core_render::{AsciiRenderer, RenderConfig, TransitionType};
+use core_render::{detect_power_state, AsciiRenderer, PerformanceMode, RenderConfig, TransitionType};
 use media_decode::MediaSource;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
@@ -298,8 +298,13 @@ struct WindowsWallpaperApp {
     frame_interval: Duration,
     next_tick: Instant,
     next_cover_check: Instant,
+    next_power_check: Instant,
     pause_when_covered: bool,
     covered: bool,
+    performance_mode: PerformanceMode,
+    auto_eco_on_battery: bool,
+    power_eco_active: bool,
+    eco_frozen: bool,
     trimmed_after_first_draw: bool,
     state: Option<WindowsState>,
     init_error: Option<SurfaceError>,
@@ -455,24 +460,39 @@ impl ApplicationHandler for WindowsWallpaperApp {
         };
 
         let now = Instant::now();
+        let ready = !self.transition.is_active() && self.transition.has_media_ready();
+
+        if ready && self.auto_eco_on_battery && is_video && now >= self.next_power_check {
+            self.next_power_check = now + Duration::from_secs(4);
+            self.power_eco_active = detect_power_state().is_eco_trigger();
+        }
+
+        let prev_frozen = self.covered || self.eco_frozen;
+        if ready && is_video {
+            self.eco_frozen = self.performance_mode.freezes_video()
+                || (self.auto_eco_on_battery && self.power_eco_active);
+        }
 
         if self.pause_when_covered
             && is_video
-            && !self.transition.is_active()
+            && ready
             && now >= self.next_cover_check
         {
             self.next_cover_check = now + Duration::from_millis(500);
-            let now_covered = match self.host.as_ref() {
+            self.covered = match self.host.as_ref() {
                 Some(host) => is_foreground_covering_monitor(state.hwnd, host),
                 None => false,
             };
-            if now_covered != self.covered {
-                self.covered = now_covered;
-                self.media.set_video_paused(now_covered);
-                if !now_covered {
-                    self.next_tick = now;
-                }
+        }
+
+        let now_frozen = self.covered || self.eco_frozen;
+        if ready && is_video && now_frozen != prev_frozen {
+            self.media.set_video_paused(now_frozen);
+            if !now_frozen {
+                self.next_tick = now;
             }
+        } else if ready && is_video && !now_frozen {
+            self.media.set_video_paused(false);
         }
 
         if self.transition.is_active() {
@@ -482,15 +502,23 @@ impl ApplicationHandler for WindowsWallpaperApp {
                 state.window.request_redraw();
             }
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
-        } else if is_video && !self.covered {
+        } else if is_video && !now_frozen {
             if now >= self.next_tick {
                 self.next_tick = now + self.frame_interval;
                 state.window.request_redraw();
             }
-            let wakeup = self.next_tick.min(self.next_cover_check);
+            let wakeup = self
+                .next_tick
+                .min(self.next_cover_check)
+                .min(self.next_power_check);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wakeup));
-        } else if is_video && self.covered {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_cover_check));
+        } else if is_video && now_frozen {
+            let wakeup = if self.pause_when_covered {
+                self.next_cover_check.min(self.next_power_check)
+            } else {
+                self.next_power_check
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wakeup));
         } else {
             if state.renderer.poll_shader_reload() {
                 state.window.request_redraw();
@@ -501,6 +529,7 @@ impl ApplicationHandler for WindowsWallpaperApp {
 }
 
 /// Runs the live Windows 10/11 (`Progman` + `WorkerW`) desktop wallpaper behind icons.
+#[allow(clippy::too_many_arguments)]
 pub fn run_windows_wallpaper(
     media: MediaSource,
     render_config: RenderConfig,
@@ -508,12 +537,22 @@ pub fn run_windows_wallpaper(
     transition_type: TransitionType,
     transition_ms: u32,
     pause_when_covered: bool,
+    performance_mode: PerformanceMode,
+    auto_eco_on_battery: bool,
 ) -> Result<(), SurfaceError> {
     let event_loop = EventLoop::new().map_err(|err| SurfaceError::EventLoop(err.to_string()))?;
     let frame_interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
-    let is_static = !matches!(media, MediaSource::Video(_));
+    let is_video = matches!(media, MediaSource::Video(_));
+    let is_static = !is_video;
+    let power_eco_active = if is_video && auto_eco_on_battery {
+        detect_power_state().is_eco_trigger()
+    } else {
+        false
+    };
+    let initial_eco_freeze =
+        is_video && (performance_mode.freezes_video() || (auto_eco_on_battery && power_eco_active));
     let transition = StartupTransition::new(transition_type, transition_ms, is_static);
-    if !transition.is_active() {
+    if !transition.is_active() && !initial_eco_freeze {
         media.set_video_paused(false);
     }
 
@@ -526,8 +565,13 @@ pub fn run_windows_wallpaper(
         frame_interval,
         next_tick: now + frame_interval,
         next_cover_check: now + Duration::from_millis(500),
+        next_power_check: now + Duration::from_secs(4),
         pause_when_covered,
         covered: false,
+        performance_mode,
+        auto_eco_on_battery,
+        power_eco_active,
+        eco_frozen: initial_eco_freeze,
         trimmed_after_first_draw: false,
         state: None,
         init_error: None,

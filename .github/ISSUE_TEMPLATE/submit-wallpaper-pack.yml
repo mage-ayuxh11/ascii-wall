@@ -1,0 +1,45 @@
+name: Submit Community Wallpaper Pack
+description: Share a public GitHub wallpaper repository with all ASCII Wall users.
+title: "[Community Pack] "
+labels: ["community-pack"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Submit a public GitHub repository containing wallpapers. Once approved by a maintainer, it will automatically appear in the **Community** tab for all ASCII Wall users with credit to the original repo owner.
+
+  - type: input
+    id: repo_url
+    attributes:
+      label: GitHub Repository URL
+      description: Full link to the public GitHub repository.
+      placeholder: "https://github.com/username/wallpaper-repo"
+    validations:
+      required: true
+
+  - type: input
+    id: pack_name
+    attributes:
+      label: Pack Name
+      description: Display name shown in ASCII Wall's Community tab.
+      placeholder: "Zen Wallpaper Collection"
+    validations:
+      required: true
+
+  - type: input
+    id: root_path
+    attributes:
+      label: Wallpaper Folder Path (Optional)
+      description: Subfolder inside the repo that holds wallpapers (leave blank if they are in the root folder).
+      placeholder: "Wallpapers"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Short Description
+      description: One short sentence describing the wallpapers in this repo.
+      placeholder: "Anime, minimal, and dark scenic wallpapers."
+    validations:
+      required: false

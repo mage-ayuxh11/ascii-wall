@@ -319,6 +319,7 @@ impl LibraryManager {
             gpu_backend: self.store.gpu_backend,
             performance_mode: self.store.performance_mode,
             pause_when_covered: self.store.pause_when_covered,
+            auto_eco_on_battery: self.store.auto_eco_on_battery,
             transition_type: item.transition_type,
             transition_duration_ms: item.transition_duration_ms,
             transition_poster_path: item.thumb_poster_path.clone(),
@@ -388,7 +389,7 @@ fn save_original_thumbnail(src: &RgbaFrame, dest: &Path) -> Result<(), LibraryEr
     Ok(())
 }
 
-fn cover_crop_rgba(img: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+pub(crate) fn cover_crop_rgba(img: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     let src_w = img.width().max(1) as f32;
     let src_h = img.height().max(1) as f32;
     let scale = (dst_w as f32 / src_w).max(dst_h as f32 / src_h);

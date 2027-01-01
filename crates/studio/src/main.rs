@@ -2,6 +2,7 @@
 
 mod app;
 mod apply;
+mod community_ui;
 
 use std::sync::Arc;
 

@@ -56,6 +56,9 @@ WallpaperItem {
     readonly property bool pauseWhenCovered: root.configuration.PauseWhenCovered !== undefined
         ? Boolean(root.configuration.PauseWhenCovered)
         : true
+    readonly property bool autoEcoOnBattery: root.configuration.AutoEcoOnBattery !== undefined
+        ? Boolean(root.configuration.AutoEcoOnBattery)
+        : true
     readonly property string performanceMode: (root.configuration.PerformanceMode || "balanced").trim().toLowerCase()
     readonly property int configuredFpsCap: root.configuration.VideoFpsCap || 0
     readonly property int effectiveFps: {
@@ -67,7 +70,7 @@ WallpaperItem {
             return 60
         return 30
     }
-    readonly property real effectiveEdgeThreshold: (performanceMode === "eco")
+    readonly property real effectiveEdgeThreshold: (performanceMode === "eco" || shouldPauseForEco)
         ? 1.0
         : root.configuration.EdgeThreshold
 
@@ -111,10 +114,45 @@ WallpaperItem {
 
     accentColor: colorModeInt === 0 ? effectiveBgColor : effectiveTintColor
 
-    // Auto-pause cover detection (loaded dynamically so missing org.kde.taskmanager never errors).
+    // Auto-pause cover detection + optional battery watcher (loaded dynamically so missing Plasma modules never error).
     property var coverWatcher: null
+    property var powerWatcher: null
     readonly property bool desktopCovered: (coverWatcher && coverWatcher.covered) || false
+    readonly property bool systemOnBattery: (powerWatcher && powerWatcher.onBattery) || false
     readonly property bool shouldPauseForCover: root.pauseWhenCovered && root.desktopCovered
+    readonly property bool shouldPauseForEco: (root.performanceMode === "eco")
+        || (root.autoEcoOnBattery && root.systemOnBattery)
+
+    function initPowerWatcher() {
+        try {
+            const qml = `import QtQuick
+import org.kde.plasma.plasma5support as Plasma5Support
+Item {
+    id: pwatch
+    property bool onBattery: false
+    Plasma5Support.DataSource {
+        id: pmSource
+        engine: "powermanagement"
+        connectedSources: ["AC Adapter", "PowerDevil"]
+        onDataChanged: pwatch.evaluate()
+        Component.onCompleted: pwatch.evaluate()
+    }
+    function evaluate() {
+        const ac = pmSource.data["AC Adapter"]
+        const plugged = ac && ac["Plugged in"] !== undefined ? Boolean(ac["Plugged in"]) : true
+        const pd = pmSource.data["PowerDevil"]
+        const profile = pd && pd["Current Profile"] ? String(pd["Current Profile"]).toLowerCase() : ""
+        pwatch.onBattery = (!plugged) || (profile === "power-saver")
+    }
+}`
+            const obj = Qt.createQmlObject(qml, root, "PowerWatcher")
+            if (obj) {
+                powerWatcher = obj
+            }
+        } catch (e) {
+            powerWatcher = null
+        }
+    }
 
     function initCoverWatcher() {
         try {
@@ -181,6 +219,8 @@ Item {
         syncVideoPlayback()
     }
     onShouldPauseForCoverChanged: syncVideoPlayback()
+    onShouldPauseForEcoChanged: syncVideoPlayback()
+    onAutoEcoOnBatteryChanged: syncVideoPlayback()
 
     // Transition engine state.
     property bool initialized: false
@@ -208,7 +248,7 @@ Item {
             mediaPlayer.position = 0
             return
         }
-        if (shouldPauseForCover) {
+        if (shouldPauseForCover || shouldPauseForEco) {
             mediaPlayer.pause()
             return
         }
@@ -288,6 +328,7 @@ Item {
 
     Component.onCompleted: {
         initCoverWatcher()
+        initPowerWatcher()
         lastTriggerKey = currentTriggerKey()
         settledDisplayUrl = currentDisplayUrl
         settledColorModeInt = colorModeInt
@@ -316,6 +357,7 @@ Item {
         running: !root.transitionActive
             && root.isVideo
             && !root.shouldPauseForCover
+            && !root.shouldPauseForEco
             && root.inputUrl.length > 0
         onTriggered: sourceTex.scheduleUpdate()
     }

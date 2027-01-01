@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, ValueEnum};
-use core_render::{CellSize, ColorMode, RenderConfig, TransitionType};
+use core_render::{detect_power_state, CellSize, ColorMode, PerformanceMode, RenderConfig, TransitionType};
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
 enum CliColorMode {
@@ -134,6 +134,14 @@ struct Cli {
     #[arg(long)]
     pause_when_covered: bool,
 
+    /// Performance profile (eco pauses looping video on a static ASCII frame)
+    #[arg(long, default_value_t = PerformanceMode::Balanced)]
+    performance_mode: PerformanceMode,
+
+    /// Disable automatic Eco video freeze when running on battery or OS power saver
+    #[arg(long)]
+    no_auto_eco: bool,
+
     /// Optional path to a monospace TTF/OTF font file
     #[arg(long)]
     font: Option<PathBuf>,
@@ -185,13 +193,22 @@ fn main() -> Result<()> {
         (None, None)
     };
 
+    let auto_eco_on_battery = !cli.no_auto_eco;
+    let eco_at_start = cli.performance_mode.freezes_video()
+        || (auto_eco_on_battery && detect_power_state().is_eco_trigger());
+    let edge_threshold = if cli.no_edges || cli.performance_mode == PerformanceMode::Eco {
+        1.0
+    } else {
+        cli.edge_threshold
+    };
+
     let render_config = RenderConfig {
         cell_size: cli.cell_size,
         color_mode: cli.mode.into(),
         contrast: cli.contrast,
         scanline_strength: cli.scanlines,
         dark_floor: cli.dark_floor,
-        edge_threshold: if cli.no_edges { 1.0 } else { cli.edge_threshold },
+        edge_threshold,
         bg_blend: cli.bg_blend,
         charset: cli.charset,
         tint_color,
@@ -200,7 +217,7 @@ fn main() -> Result<()> {
         font_path: cli.font,
     };
 
-    let start_paused = cli.transition != TransitionType::None && cli.transition_ms > 0;
+    let start_paused = (cli.transition != TransitionType::None && cli.transition_ms > 0) || eco_at_start;
     log::info!("opening media '{}'", cli.input.display());
     let media = media_decode::open_media_with_pause(&cli.input, cli.fps, start_paused)
         .with_context(|| format!("failed to open media '{}'", cli.input.display()))?;
@@ -214,6 +231,8 @@ fn main() -> Result<()> {
         cli.transition,
         cli.transition_ms,
         cli.pause_when_covered,
+        cli.performance_mode,
+        auto_eco_on_battery,
     )
     .context("failed to run ASCII wallpaper surface")?;
 

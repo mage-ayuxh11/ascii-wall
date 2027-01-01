@@ -133,13 +133,16 @@ impl StartupTransition {
         !self.completed
     }
 
+    pub(crate) fn has_media_ready(&self) -> bool {
+        self.has_media_frame
+    }
+
     pub(crate) fn mark_media_ready(&mut self) {
         self.has_media_frame = true;
     }
 
-    fn advance(&mut self, renderer: &mut AsciiRenderer, media: &mut MediaSource) -> bool {
+    fn advance(&mut self, renderer: &mut AsciiRenderer, _media: &mut MediaSource) -> bool {
         if self.completed {
-            media.set_video_paused(false);
             return false;
         }
         if !self.has_media_frame {
@@ -151,7 +154,6 @@ impl StartupTransition {
         if raw >= 1.0 {
             self.completed = true;
             renderer.clear_prev_media();
-            media.set_video_paused(false);
         } else {
             renderer.set_transition(self.transition, raw, None);
         }
