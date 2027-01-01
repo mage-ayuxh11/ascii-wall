@@ -1,4 +1,4 @@
-
+<img width="1920" height="1080" alt="Screenshot_20270101_184401" src="https://github.com/user-attachments/assets/1c4ce014-286f-4dd5-bf95-c8521ffec0e0" /><img width="1920" height="1080" alt="Screenshot_20270101_184346" src="https://github.com/user-attachments/assets/4db153ab-6cc2-422a-88e0-3318bff9993f" /><img width="1920" height="1080" alt="Screenshot_20270101_184401" src="https://github.com/user-attachments/assets/1bfd26d3-fd29-47e7-881f-76fbe0380d30" /><img width="1920" height="1080" alt="Screenshot_20261231_183028" src="https://github.com/user-attachments/assets/0a27fa84-92e4-4046-8e15-52b4841beeda" />
 <p align="center">
   <img src="packaging/icons/ascii-wall.svg" width="128" alt="ASCII Wall Studio logo" />
 </p>
@@ -21,6 +21,11 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 <img width="1920" height="1080" alt="Screenshot_20270101_154232" src="https://github.com/user-attachments/assets/e4f1e8dd-5fad-492d-8c9d-0913b9eb1a99" />
 <img width="1920" height="1080" alt="Screenshot_20261231_183116" src="https://github.com/user-attachments/assets/cba42d36-e31b-490f-93ac-634e18f04e78" />
 <img width="1920" height="1080" alt="Screenshot_20261231_183102" src="https://github.com/user-attachments/assets/637bad84-16a4-44b2-ac32-dfce8c91cb7f" />
+<img width="1920" height="1080" alt="Screenshot_20261231_183028" src="https://github.com/user-attachments/assets/4cbba206-9b23-417e-8436-d8976c0df834" />
+<img width="1920" height="1080" alt="Screenshot_20270101_184401" src="https://github.com/user-attachments/assets/8a204062-85ca-4ab0-9171-4ff394a607f9" />
+<img width="1920" height="1080" alt="Screenshot_20270101_184346" src="https://github.com/user-attachments/assets/32f7b9be-8618-4856-9828-54ffe3c01098" />
+
+
 
 
 **`ascii-wall`** turns images and looping videos into real-time, aspect-accurate ASCII art wallpapers rendered cleanly on the GPU via Vulkan/WGSL (Niri, Hyprland, Sway via `zwlr_layer_shell_v1`), DirectX 12/Vulkan on Windows 10/11 (`Progman` / `WorkerW` behind desktop icons), and Qt 6 RHI (`local.ascii.wall` native KDE Plasma 6 wallpaper plugin).
