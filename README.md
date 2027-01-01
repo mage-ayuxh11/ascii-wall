@@ -53,6 +53,32 @@ https://github.com/user-attachments/assets/d73e0bd7-f946-4742-9057-517965c85e3a
 
 ## Installation
 
+### Quick Download & Install
+
+1. **Direct Downloads:**
+   - **Windows 10 / 11 (`*setup.exe` / `*portable.zip`):** [**GitHub Releases (Latest)**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest)
+   - **KDE Plasma 6 Plugin (`local.ascii.wall`):** [**KDE Store**](https://store.kde.org/p/2385970/)
+
+2. **Linux (One-Line Clone, Build & Install):**
+```bash
+git clone https://github.com/mage-ayuxh11/ascii-wall.git && cd ascii-wall && cargo build --release && sh packaging/install.sh
+```
+> Enable `--features ffmpeg` when building the standalone Wayland CLI (`ascii-wall`) directly for `.mp4`/`.mkv`/`.webm` video playback.
+
+Or download & extract the `v0.3.0` source tarball:
+```bash
+curl -L https://github.com/mage-ayuxh11/ascii-wall/archive/refs/tags/v0.3.0.tar.gz -o ascii-wall-v0.3.0.tar.gz && tar -xzf ascii-wall-v0.3.0.tar.gz && cd ascii-wall-0.3.0
+```
+
+3. **Windows PowerShell (Auto-Download Latest Assets):**
+```powershell
+# Latest Windows installer (*setup.exe)
+$u=(irm https://api.github.com/repos/mage-ayuxh11/ascii-wall/releases/latest).assets|? name -like '*setup.exe'|select -First 1 -Expand browser_download_url; iwr $u -OutFile ascii-wall-setup.exe
+
+# Latest Windows portable archive (*portable.zip)
+$u=(irm https://api.github.com/repos/mage-ayuxh11/ascii-wall/releases/latest).assets|? name -like '*portable.zip'|select -First 1 -Expand browser_download_url; iwr $u -OutFile ascii-wall-portable.zip
+```
+
 ### Windows 10 / 11
 Download the latest **`ascii-wall-*-windows-x86_64-setup.exe`** installer or **`ascii-wall-*-windows-x86_64-portable.zip`** from [**GitHub Releases**](https://github.com/mage-ayuxh11/ascii-wall/releases/latest) (bundled with `ffmpeg.exe` and `ffprobe.exe` for out-of-the-box video playback). Run `ascii-wall-studio.exe`, pick a wallpaper, and click **Apply Wallpaper** (supports Win32 `Progman`/`WorkerW` on Windows 10 and Windows 11 24H2+, DirectX 12/Vulkan, **Pause video when desktop is covered**, **Auto Eco freeze on battery**, and optional Run-on-Startup in **Settings & Advanced**).
 
