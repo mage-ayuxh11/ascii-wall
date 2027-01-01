@@ -11,7 +11,7 @@
         "Id": "local.ascii.wall",
         "License": "MIT",
         "Name": "ASCII Wall",
-        "Version": "0.2.2"
+        "Version": "0.3.0"
     },
     "X-KDE-ParentApp": "org.kde.plasmashell"
 }
