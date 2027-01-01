@@ -18,6 +18,10 @@
       <label>ASCII cell height in pixels</label>
       <default>8</default>
     </entry>
+    <entry name="UseCustomCellSize" type="Bool">
+      <label>Use exact custom cell dimensions without per-style scaling</label>
+      <default>false</default>
+    </entry>
     <entry name="ColorMode" type="Int">
       <label>Color mode (0=truecolor, 1=matrix, 2=amber, 3=mono)</label>
       <default>0</default>
@@ -69,6 +73,14 @@
     <entry name="AutoEcoOnBattery" type="Bool">
       <label>Automatically freeze looping video on a static ASCII frame when on battery or power saver</label>
       <default>true</default>
+    </entry>
+    <entry name="SymbolStyle" type="String">
+      <label>Glyph symbol style (classic, braille, blocks, original)</label>
+      <default>classic</default>
+    </entry>
+    <entry name="ManualPaused" type="Bool">
+      <label>Manually pause video playback</label>
+      <default>false</default>
     </entry>
     <entry name="PerformanceMode" type="String">
       <label>Performance profile (eco, balanced, smooth)</label>

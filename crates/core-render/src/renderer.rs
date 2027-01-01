@@ -332,8 +332,11 @@ impl AsciiRenderer {
 
     /// Updates render configuration cleanly, rebuilding the glyph atlas only if charset or font changed.
     pub fn update_config(&mut self, config: RenderConfig) -> Result<(), RenderError> {
-        let atlas_changed =
-            self.config.charset != config.charset || self.config.font_path != config.font_path;
+        let atlas_changed = self.config.charset != config.charset
+            || self.config.font_path != config.font_path
+            || self.config.symbol_style != config.symbol_style
+            || self.config.cell_size != config.cell_size
+            || self.config.custom_cell_size != config.custom_cell_size;
         self.config = config;
 
         if atlas_changed {

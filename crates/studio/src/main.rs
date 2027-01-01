@@ -3,6 +3,8 @@
 mod app;
 mod apply;
 mod community_ui;
+mod tray;
+mod workers;
 
 use std::sync::Arc;
 
@@ -12,6 +14,16 @@ use eframe::egui;
 pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../../../packaging/icons/ascii-wall.png");
 
 fn load_app_icon() -> Option<Arc<egui::IconData>> {
+    // Use assets/mage-penguin.png if present; otherwise keep packaging/icons/ascii-wall.png.
+    let rel_penguin = std::path::Path::new("assets/mage-penguin.png");
+    if rel_penguin.is_file() {
+        let (rgba, width, height) = tray::load_mascot_icon_rgba(64);
+        return Some(Arc::new(egui::IconData {
+            rgba,
+            width,
+            height,
+        }));
+    }
     let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
     let (width, height) = img.dimensions();
     Some(Arc::new(egui::IconData {

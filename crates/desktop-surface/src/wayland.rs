@@ -37,7 +37,7 @@ use wayland_client::{
 use crate::error::SurfaceError;
 use crate::gpu::{
     create_renderer_for_surface, create_wgpu_instance, init_gpu_for_surface, render_surface_frame,
-    trim_process_heap, StartupTransition,
+    trim_process_heap, ActiveRuntimeSync, StartupTransition,
 };
 
 struct WaylandApp {
@@ -47,8 +47,7 @@ struct WaylandApp {
     configured: bool,
     trimmed_after_first_draw: bool,
     is_video: bool,
-    performance_mode: PerformanceMode,
-    auto_eco_on_battery: bool,
+    runtime_sync: ActiveRuntimeSync,
     power_eco_active: bool,
     eco_frozen: bool,
     last_power_check: Instant,
@@ -72,13 +71,19 @@ impl WaylandApp {
         }
 
         let now = Instant::now();
-        if self.auto_eco_on_battery && now.duration_since(self.last_power_check) >= Duration::from_secs(4) {
+        if now.duration_since(self.last_power_check) >= Duration::from_secs(2) {
             self.last_power_check = now;
-            self.power_eco_active = detect_power_state().is_eco_trigger();
+            self.runtime_sync.poll();
+            if self.runtime_sync.auto_eco_on_battery {
+                self.power_eco_active = detect_power_state().is_eco_trigger();
+            } else {
+                self.power_eco_active = false;
+            }
         }
 
-        let should_freeze = self.performance_mode.freezes_video()
-            || (self.auto_eco_on_battery && self.power_eco_active);
+        let should_freeze = self.runtime_sync.manual_paused
+            || self.runtime_sync.performance_mode.freezes_video()
+            || (self.runtime_sync.auto_eco_on_battery && self.power_eco_active);
         self.media.set_video_paused(should_freeze);
         let woke_up = self.eco_frozen && !should_freeze;
         self.eco_frozen = should_freeze;
@@ -297,13 +302,16 @@ pub fn run_wayland_wallpaper(
 
     let mut media = media;
     let is_video = matches!(media, MediaSource::Video(_));
-    let power_eco_active = if is_video && auto_eco_on_battery {
+    let runtime_sync = ActiveRuntimeSync::new(performance_mode, auto_eco_on_battery);
+    let power_eco_active = if is_video && runtime_sync.auto_eco_on_battery {
         detect_power_state().is_eco_trigger()
     } else {
         false
     };
-    let initial_eco_freeze =
-        is_video && (performance_mode.freezes_video() || (auto_eco_on_battery && power_eco_active));
+    let initial_eco_freeze = is_video
+        && (runtime_sync.manual_paused
+            || runtime_sync.performance_mode.freezes_video()
+            || (runtime_sync.auto_eco_on_battery && power_eco_active));
     let transition = StartupTransition::new(transition_type, transition_ms, !is_video);
     if !transition.is_active() && !initial_eco_freeze {
         media.set_video_paused(false);
@@ -327,7 +335,7 @@ pub fn run_wayland_wallpaper(
         // Static images submit 0 GPU frames when idle; wake at 1 Hz only to check shader hot-reload.
         Duration::from_secs(1)
     };
-    let eco_poll_interval = Duration::from_secs(4);
+    let eco_poll_interval = Duration::from_secs(2);
     let transition_interval = Duration::from_millis(16);
 
     let mut app = WaylandApp {
@@ -337,8 +345,7 @@ pub fn run_wayland_wallpaper(
         configured: false,
         trimmed_after_first_draw: false,
         is_video,
-        performance_mode,
-        auto_eco_on_battery,
+        runtime_sync,
         power_eco_active,
         eco_frozen: initial_eco_freeze,
         last_power_check: Instant::now(),

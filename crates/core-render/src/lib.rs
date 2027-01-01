@@ -16,5 +16,5 @@ pub use power::{detect_power_state, PowerState};
 pub use renderer::{AsciiRenderer, TransitionPreviewRenderer};
 pub use types::{
     encode_color_for_target, srgb_channel_to_linear, AsciiUniforms, CellSize, ColorMode,
-    PerformanceMode, RenderConfig, RgbaFrame, TransitionType,
+    PerformanceMode, RenderConfig, RgbaFrame, SymbolStyle, TransitionType,
 };

@@ -34,11 +34,40 @@ impl RgbaFrame {
     }
 }
 
+pub const CUSTOM_CELL_MIN_W: u32 = 2;
+pub const CUSTOM_CELL_MAX_W: u32 = 24;
+pub const CUSTOM_CELL_MIN_H: u32 = 2;
+pub const CUSTOM_CELL_MAX_H: u32 = 32;
+
 /// ASCII character cell dimensions in pixels.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CellSize {
     pub width: u32,
     pub height: u32,
+}
+
+impl CellSize {
+    /// Clamps custom cell dimensions into safe non-zero shader bounds (`2..=24` × `2..=32`).
+    pub const fn clamp_custom(self) -> Self {
+        let w = if self.width < CUSTOM_CELL_MIN_W {
+            CUSTOM_CELL_MIN_W
+        } else if self.width > CUSTOM_CELL_MAX_W {
+            CUSTOM_CELL_MAX_W
+        } else {
+            self.width
+        };
+        let h = if self.height < CUSTOM_CELL_MIN_H {
+            CUSTOM_CELL_MIN_H
+        } else if self.height > CUSTOM_CELL_MAX_H {
+            CUSTOM_CELL_MAX_H
+        } else {
+            self.height
+        };
+        Self {
+            width: w,
+            height: h,
+        }
+    }
 }
 
 impl Default for CellSize {
@@ -387,11 +416,133 @@ impl FromStr for ColorMode {
     }
 }
 
+/// Glyph family / rendering ramp style.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolStyle {
+    #[default]
+    #[serde(alias = "katakana", alias = "japanese", alias = "japanese_katakana")]
+    ClassicAscii = 0,
+    BrailleDots = 2,
+    PixelBlocks = 3,
+    Original = 4,
+}
+
+impl SymbolStyle {
+    pub const ALL: [Self; 4] = [
+        Self::ClassicAscii,
+        Self::BrailleDots,
+        Self::PixelBlocks,
+        Self::Original,
+    ];
+
+    pub const fn as_u32(self) -> u32 {
+        match self {
+            Self::ClassicAscii => 0,
+            Self::BrailleDots => 2,
+            Self::PixelBlocks => 3,
+            Self::Original => 4,
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::ClassicAscii => "classic",
+            Self::BrailleDots => "braille",
+            Self::PixelBlocks => "blocks",
+            Self::Original => "original",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClassicAscii => "Classic ASCII",
+            Self::BrailleDots => "Braille Dots",
+            Self::PixelBlocks => "Pixel Blocks",
+            Self::Original => "Original",
+        }
+    }
+
+    /// Maps a base Classic-scale `CellSize` (`Fine 4x8`, `Normal 5x10`, `Large 6x12`, `Bold 8x16`,
+    /// or custom) to the legible on-screen cell dimensions used by each `SymbolStyle`.
+    pub fn scale_cell_size(self, base: CellSize) -> CellSize {
+        let w = base.width.max(4) as f32;
+        let h = base.height.max(8) as f32;
+        match self {
+            Self::ClassicAscii | Self::Original => CellSize {
+                width: w.round().max(4.0) as u32,
+                height: h.round().max(8.0) as u32,
+            },
+            Self::BrailleDots => {
+                // Fine 6x12, Normal 8x16, Large 10x20, Bold 12x24 (from base 4x8, 5x10, 6x12, 8x16).
+                let sw = if w <= 4.0 {
+                    6.0
+                } else if w <= 6.0 {
+                    6.0 + (w - 4.0) * 2.0
+                } else if w <= 8.0 {
+                    10.0 + (w - 6.0)
+                } else {
+                    w * 1.5
+                };
+                let sh = if h <= 8.0 {
+                    12.0
+                } else if h <= 12.0 {
+                    12.0 + (h - 8.0) * 2.0
+                } else if h <= 16.0 {
+                    20.0 + (h - 12.0)
+                } else {
+                    h * 1.5
+                };
+                CellSize {
+                    width: sw.round().max(6.0) as u32,
+                    height: sh.round().max(12.0) as u32,
+                }
+            }
+            Self::PixelBlocks => {
+                // Fine 6x6, Normal 8x8, Large 10x10, Bold 14x14 (side = 2*w - 2).
+                let b = w.max(h * 0.5);
+                let s = (2.0 * b - 2.0).clamp(6.0, 64.0).round() as u32;
+                CellSize {
+                    width: s,
+                    height: s,
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Display for SymbolStyle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.slug())
+    }
+}
+
+impl FromStr for SymbolStyle {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "classic" | "ascii" | "classic_ascii" | "0" => Ok(Self::ClassicAscii),
+            // Backward compatibility: map removed Katakana configs cleanly to ClassicAscii.
+            "katakana" | "japanese" | "japanese_katakana" | "1" => Ok(Self::ClassicAscii),
+            "braille" | "braille_dots" | "dots" | "2" => Ok(Self::BrailleDots),
+            "blocks" | "pixel_blocks" | "pixel" | "3" => Ok(Self::PixelBlocks),
+            "original" | "raw" | "passthrough" | "4" => Ok(Self::Original),
+            other => Err(format!(
+                "invalid symbol style '{other}', expected classic, braille, blocks, or original"
+            )),
+        }
+    }
+}
+
 /// Configuration for the ASCII GPU renderer.
 #[derive(Clone, Debug)]
 pub struct RenderConfig {
     pub cell_size: CellSize,
+    /// When true, bypass automatic per-style `scale_cell_size` mapping and use exact `cell_size`.
+    pub custom_cell_size: bool,
     pub color_mode: ColorMode,
+    pub symbol_style: SymbolStyle,
     pub contrast: f32,
     pub scanline_strength: f32,
     pub dark_floor: f32,
@@ -408,7 +559,9 @@ impl Default for RenderConfig {
     fn default() -> Self {
         Self {
             cell_size: CellSize::default(),
+            custom_cell_size: false,
             color_mode: ColorMode::Truecolor,
+            symbol_style: SymbolStyle::ClassicAscii,
             contrast: 1.2,
             scanline_strength: 0.1,
             dark_floor: 0.06,
@@ -424,6 +577,14 @@ impl Default for RenderConfig {
 }
 
 impl RenderConfig {
+    /// Returns the actual shader cell dimensions (exact `cell_size` when custom, else style-scaled).
+    pub fn effective_cell_size(&self) -> CellSize {
+        if self.custom_cell_size {
+            self.cell_size.clamp_custom()
+        } else {
+            self.symbol_style.scale_cell_size(self.cell_size)
+        }
+    }
     /// Effective tint color in perceptual sRGB space (explicit override or mode default).
     pub fn effective_tint(&self) -> [f32; 4] {
         self.tint_color
@@ -465,8 +626,12 @@ pub struct AsciiUniforms {
     pub transition_type: u32,
     pub transition_progress: f32,
     pub prev_color_mode: u32,
-    pub _pad: f32,
+    pub symbol_style: u32,
+    pub use_custom_cell_size: u32,
+    pub _pad: [u32; 3],
 }
+
+const _: () = assert!(std::mem::size_of::<AsciiUniforms>() == 128);
 
 impl AsciiUniforms {
     /// Builds uniforms from surface dimensions, glyph count, target color encoding, and config.
@@ -479,12 +644,17 @@ impl AsciiUniforms {
         target_is_srgb: bool,
         config: &RenderConfig,
     ) -> Self {
+        let cell = if config.custom_cell_size {
+            config.cell_size.clamp_custom()
+        } else {
+            CellSize {
+                width: config.cell_size.width.max(2),
+                height: config.cell_size.height.max(2),
+            }
+        };
         Self {
             resolution: [width.max(1) as f32, height.max(1) as f32],
-            cell_size: [
-                config.cell_size.width.max(1) as f32,
-                config.cell_size.height.max(1) as f32,
-            ],
+            cell_size: [cell.width as f32, cell.height as f32],
             media_resolution: [media_width.max(1) as f32, media_height.max(1) as f32],
             glyph_count: glyph_count.max(1) as f32,
             contrast: config.contrast,
@@ -500,7 +670,9 @@ impl AsciiUniforms {
             transition_type: 0,
             transition_progress: 1.0,
             prev_color_mode: config.color_mode.as_u32(),
-            _pad: 0.0,
+            symbol_style: config.symbol_style.as_u32(),
+            use_custom_cell_size: u32::from(config.custom_cell_size),
+            _pad: [0; 3],
         }
     }
 }

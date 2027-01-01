@@ -1,7 +1,9 @@
+use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use core_render::{AsciiRenderer, RenderConfig, TransitionType};
+use core_render::{AsciiRenderer, PerformanceMode, RenderConfig, TransitionType};
 use media_decode::MediaSource;
 
 use crate::error::SurfaceError;
@@ -235,4 +237,68 @@ pub(crate) fn render_surface_frame(
     renderer.render(&view)?;
     queue.present(output);
     Ok(())
+}
+
+/// Polls `~/.local/state/ascii-wall/active.json` mtime so tray Pause/Resume and Power Mode
+/// updates sync cleanly across Linux Wayland and Windows without sockets or signals.
+pub(crate) struct ActiveRuntimeSync {
+    path: Option<PathBuf>,
+    last_modified: Option<SystemTime>,
+    pub(crate) manual_paused: bool,
+    pub(crate) performance_mode: PerformanceMode,
+    pub(crate) auto_eco_on_battery: bool,
+}
+
+impl ActiveRuntimeSync {
+    pub(crate) fn new(performance_mode: PerformanceMode, auto_eco_on_battery: bool) -> Self {
+        let path = dirs::state_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join(".local/state")))
+            .map(|p| p.join("ascii-wall").join("active.json"));
+        let mut sync = Self {
+            path,
+            last_modified: None,
+            manual_paused: false,
+            performance_mode,
+            auto_eco_on_battery,
+        };
+        sync.poll();
+        // Preserve explicit CLI flags on initial launch before any live tray edits occur.
+        sync.performance_mode = performance_mode;
+        sync.auto_eco_on_battery = auto_eco_on_battery;
+        sync
+    }
+
+    pub(crate) fn poll(&mut self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let Ok(modified) = meta.modified() else {
+            return;
+        };
+        if self.last_modified == Some(modified) {
+            return;
+        }
+        self.last_modified = Some(modified);
+
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        if let Some(paused) = val.get("manual_paused").and_then(|v| v.as_bool()) {
+            self.manual_paused = paused;
+        }
+        if let Some(mode_str) = val.get("performance_mode").and_then(|v| v.as_str()) {
+            if let Ok(mode) = PerformanceMode::from_str(mode_str) {
+                self.performance_mode = mode;
+            }
+        }
+        if let Some(auto_eco) = val.get("auto_eco_on_battery").and_then(|v| v.as_bool()) {
+            self.auto_eco_on_battery = auto_eco;
+        }
+    }
 }

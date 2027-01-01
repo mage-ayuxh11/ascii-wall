@@ -27,7 +27,7 @@ use winit::window::{Window, WindowId};
 use crate::error::SurfaceError;
 use crate::gpu::{
     create_renderer_for_surface, create_wgpu_instance, init_gpu_for_surface, render_surface_frame,
-    trim_process_heap, StartupTransition,
+    trim_process_heap, ActiveRuntimeSync, StartupTransition,
 };
 
 struct WallpaperHost {
@@ -301,8 +301,7 @@ struct WindowsWallpaperApp {
     next_power_check: Instant,
     pause_when_covered: bool,
     covered: bool,
-    performance_mode: PerformanceMode,
-    auto_eco_on_battery: bool,
+    runtime_sync: ActiveRuntimeSync,
     power_eco_active: bool,
     eco_frozen: bool,
     trimmed_after_first_draw: bool,
@@ -462,15 +461,21 @@ impl ApplicationHandler for WindowsWallpaperApp {
         let now = Instant::now();
         let ready = !self.transition.is_active() && self.transition.has_media_ready();
 
-        if ready && self.auto_eco_on_battery && is_video && now >= self.next_power_check {
-            self.next_power_check = now + Duration::from_secs(4);
-            self.power_eco_active = detect_power_state().is_eco_trigger();
+        if ready && is_video && now >= self.next_power_check {
+            self.next_power_check = now + Duration::from_secs(2);
+            self.runtime_sync.poll();
+            if self.runtime_sync.auto_eco_on_battery {
+                self.power_eco_active = detect_power_state().is_eco_trigger();
+            } else {
+                self.power_eco_active = false;
+            }
         }
 
         let prev_frozen = self.covered || self.eco_frozen;
         if ready && is_video {
-            self.eco_frozen = self.performance_mode.freezes_video()
-                || (self.auto_eco_on_battery && self.power_eco_active);
+            self.eco_frozen = self.runtime_sync.manual_paused
+                || self.runtime_sync.performance_mode.freezes_video()
+                || (self.runtime_sync.auto_eco_on_battery && self.power_eco_active);
         }
 
         if self.pause_when_covered
@@ -544,13 +549,16 @@ pub fn run_windows_wallpaper(
     let frame_interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let is_video = matches!(media, MediaSource::Video(_));
     let is_static = !is_video;
-    let power_eco_active = if is_video && auto_eco_on_battery {
+    let runtime_sync = ActiveRuntimeSync::new(performance_mode, auto_eco_on_battery);
+    let power_eco_active = if is_video && runtime_sync.auto_eco_on_battery {
         detect_power_state().is_eco_trigger()
     } else {
         false
     };
-    let initial_eco_freeze =
-        is_video && (performance_mode.freezes_video() || (auto_eco_on_battery && power_eco_active));
+    let initial_eco_freeze = is_video
+        && (runtime_sync.manual_paused
+            || runtime_sync.performance_mode.freezes_video()
+            || (runtime_sync.auto_eco_on_battery && power_eco_active));
     let transition = StartupTransition::new(transition_type, transition_ms, is_static);
     if !transition.is_active() && !initial_eco_freeze {
         media.set_video_paused(false);
@@ -565,11 +573,10 @@ pub fn run_windows_wallpaper(
         frame_interval,
         next_tick: now + frame_interval,
         next_cover_check: now + Duration::from_millis(500),
-        next_power_check: now + Duration::from_secs(4),
+        next_power_check: now + Duration::from_secs(2),
         pause_when_covered,
         covered: false,
-        performance_mode,
-        auto_eco_on_battery,
+        runtime_sync,
         power_eco_active,
         eco_frozen: initial_eco_freeze,
         trimmed_after_first_draw: false,

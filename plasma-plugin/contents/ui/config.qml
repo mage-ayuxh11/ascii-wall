@@ -15,6 +15,7 @@ Kirigami.FormLayout {
     property alias cfg_InputPath: inputField.text
     property alias cfg_CellWidth: cellWidthSpin.value
     property alias cfg_CellHeight: cellHeightSpin.value
+    property alias cfg_UseCustomCellSize: customCellCheck.checked
     property alias cfg_ColorMode: modeCombo.currentIndex
     property alias cfg_Contrast: contrastSlider.value
     property alias cfg_Scanlines: scanlineSlider.value
@@ -27,6 +28,7 @@ Kirigami.FormLayout {
     property alias cfg_PauseWhenCovered: pauseCoveredCheck.checked
     property alias cfg_AutoEcoOnBattery: autoEcoCheck.checked
     property string cfg_PerformanceMode: "balanced"
+    property string cfg_SymbolStyle: "classic"
 
     property alias formLayout: root
 
@@ -80,11 +82,12 @@ Kirigami.FormLayout {
 
     RowLayout {
         Kirigami.FormData.label: "Cell Size (WxH):"
+        enabled: root.cfg_SymbolStyle !== "original"
 
         QQC2.SpinBox {
             id: cellWidthSpin
-            from: 3
-            to: 32
+            from: 2
+            to: 24
         }
 
         QQC2.Label {
@@ -93,14 +96,20 @@ Kirigami.FormLayout {
 
         QQC2.SpinBox {
             id: cellHeightSpin
-            from: 6
-            to: 64
+            from: 2
+            to: 32
+        }
+
+        QQC2.CheckBox {
+            id: customCellCheck
+            text: "Custom exact"
         }
     }
 
     QQC2.ComboBox {
         id: modeCombo
         Kirigami.FormData.label: "Mode:"
+        enabled: root.cfg_SymbolStyle !== "original"
         model: ["truecolor", "matrix", "amber", "mono"]
         onActivated: function(idx) {
             if (idx === 0 && bgBlendSlider.value === 0.0) {
@@ -108,6 +117,22 @@ Kirigami.FormLayout {
             } else if (idx !== 0 && Math.abs(bgBlendSlider.value - 0.05) < 0.01) {
                 bgBlendSlider.value = 0.0
             }
+        }
+    }
+
+    QQC2.ComboBox {
+        id: symbolStyleCombo
+        Kirigami.FormData.label: "Symbol Style:"
+        readonly property var symbolSlugs: ["classic", "braille", "blocks", "original"]
+        model: [
+            "Classic ASCII",
+            "Braille Dots (2x4)",
+            "Pixel Blocks",
+            "Original (Full Res)"
+        ]
+        currentIndex: Math.max(0, symbolSlugs.indexOf(root.cfg_SymbolStyle))
+        onActivated: function(idx) {
+            root.cfg_SymbolStyle = symbolSlugs[idx]
         }
     }
 

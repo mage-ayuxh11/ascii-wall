@@ -23,6 +23,8 @@ layout(std140, binding = 0) uniform buf {
     float uTransitionType;
     float uTransitionProgress;
     float uPrevColorMode;
+    float uSymbolStyle;
+    float uUseCustomCellSize;
 };
 
 layout(binding = 1) uniform sampler2D uSourceTex;
@@ -59,6 +61,43 @@ float bayer4(vec2 cell_idx) {
     float b0 = 2.0 * mod(x0 + y0, 2.0) + y0;
     float b1 = 2.0 * mod(x1 + y1, 2.0) + y1;
     return (4.0 * b1 + b0 + 0.5) / 16.0;
+}
+
+vec2 effective_cell_size(vec2 cell) {
+    if (uUseCustomCellSize > 0.5) {
+        return vec2(clamp(cell.x, 2.0, 24.0), clamp(cell.y, 2.0, 32.0));
+    }
+    float w = clamp(cell.x, 4.0, 24.0);
+    float h = clamp(cell.y, 8.0, 32.0);
+    if (uSymbolStyle >= 1.5 && uSymbolStyle < 2.5) {
+        // Braille Dots: Fine 6x12, Normal 8x16, Large 10x20, Bold 12x24.
+        float sw = w * 1.5;
+        if (w <= 4.0) sw = 6.0;
+        else if (w <= 6.0) sw = 6.0 + (w - 4.0) * 2.0;
+        else if (w <= 8.0) sw = 10.0 + (w - 6.0);
+        float sh = h * 1.5;
+        if (h <= 8.0) sh = 12.0;
+        else if (h <= 12.0) sh = 12.0 + (h - 8.0) * 2.0;
+        else if (h <= 16.0) sh = 20.0 + (h - 12.0);
+        return vec2(floor(sw + 0.5), floor(sh + 0.5));
+    }
+    if (uSymbolStyle >= 2.5 && uSymbolStyle < 3.5) {
+        // Pixel Blocks: Fine 6x6, Normal 8x8, Large 10x10, Bold 14x14.
+        float b = max(w, h * 0.5);
+        float s = clamp(floor(2.0 * b - 2.0 + 0.5), 6.0, 64.0);
+        return vec2(s, s);
+    }
+    return vec2(w, h);
+}
+
+vec3 sample_original_cover(bool use_prev, vec2 res, vec2 media_res, vec2 frag_uv, vec2 uv_offset) {
+    float screen_aspect = res.x / max(res.y, 1.0);
+    float media_aspect = media_res.x / max(media_res.y, 1.0);
+    vec2 uv_scale = (screen_aspect > media_aspect)
+        ? vec2(1.0, media_aspect / screen_aspect)
+        : vec2(screen_aspect / media_aspect, 1.0);
+    vec2 uv = clamp((frag_uv - vec2(0.5)) * uv_scale + vec2(0.5) + uv_offset, vec2(0.0), vec2(1.0));
+    return use_prev ? texture(uPrevTex, uv).rgb : texture(uSourceTex, uv).rgb;
 }
 
 vec4 compute_cover_uv(vec2 res, vec2 cell, vec2 screen_uv, vec2 media_res) {
@@ -99,13 +138,13 @@ CellEval eval_cell(
     vec3 avg_srgb = sample_tex_srgb(use_prev, cell_uv);
     float raw_luma = srgb_luma(avg_srgb);
 
-    // Fast 4-tap cross gradient (N/S/E/W); skip entirely when edge overrides are disabled.
+    // Fast 4-tap cross gradient (N/S/E/W); only apply ASCII edge glyphs in Classic ASCII mode.
     float gx = 0.0;
     float gy = 0.0;
     float edge_mag = 0.0;
     bool is_edge = false;
 
-    if (uEdgeThreshold < 0.99) {
+    if (uEdgeThreshold < 0.99 && uSymbolStyle < 0.5) {
         float l_n = sample_tex_luma(use_prev, cell_uv + vec2(0.0, -step_uv.y));
         float l_s = sample_tex_luma(use_prev, cell_uv + vec2(0.0,  step_uv.y));
         float l_w = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x, 0.0));
@@ -118,17 +157,20 @@ CellEval eval_cell(
         float min_n = min(min(l_n, l_s), min(l_w, l_e));
         float max_n = max(max(l_n, l_s), max(l_w, l_e));
         float local_span = max_n - min_n;
-        is_edge = (edge_mag >= uEdgeThreshold)
-            && (local_span > uEdgeThreshold * 0.85)
-            && (raw_luma < 0.80 || edge_mag > max(uEdgeThreshold * 1.45, 0.52));
+        is_edge = (edge_mag >= max(uEdgeThreshold * 1.18, 0.34))
+            && (local_span > max(uEdgeThreshold * 1.05, 0.28))
+            && (raw_luma < 0.72 || edge_mag > 0.58);
     }
 
     if (raw_luma < uDarkFloor && !is_edge) {
         return CellEval(0.0, uBgColor.rgb, uBgColor.rgb, raw_luma, 1.0);
     }
 
-    float lifted_luma = pow(clamp(raw_luma, 0.0, 1.0), 0.86);
-    float luma = clamp((lifted_luma - 0.5) * uContrast + 0.5, 0.0, 0.9999);
+    bool is_blocks = (uSymbolStyle >= 2.5 && uSymbolStyle < 3.5);
+    float gamma_exp = is_blocks ? 0.84 : 0.90;
+    float contrast_boost = is_blocks ? 1.10 : 1.0;
+    float lifted_luma = pow(clamp(raw_luma, 0.0, 1.0), gamma_exp);
+    float luma = clamp((lifted_luma - 0.5) * (uContrast * contrast_boost) + 0.5, 0.0, 0.9999);
     float ramp_slot = floor(luma * uGlyphCount);
 
     float abs_angle = abs(atan(gy, gx));
@@ -138,7 +180,7 @@ CellEval eval_cell(
     float edge_offset = is_vertical ? 0.0 : (is_horizontal ? 1.0 : diag_slot);
     float glyph_slot = is_edge ? (uGlyphCount + edge_offset) : ramp_slot;
 
-    float tinted_gain = is_edge ? max(luma, edge_mag) : max(luma, 0.15);
+    float tinted_gain = is_edge ? max(luma, edge_mag) : max(luma, 0.12);
     vec3 fg_rgb = (color_mode < 0.5) ? avg_srgb : (uTintColor.rgb * tinted_gain);
 
     vec3 bg_tint = (color_mode < 0.5) ? avg_srgb : (uTintColor.rgb * lifted_luma);
@@ -154,13 +196,92 @@ float sample_glyph_mask(float glyph_slot, vec2 local_uv, vec2 cell) {
     float clamped_v = clamp(local_uv.y, 0.0, 1.0);
     float atlas_u = (glyph_slot + clamped_u) / total_glyphs;
     float raw_mask = texture(uGlyphAtlas, vec2(atlas_u, clamped_v)).r;
-    float small_cell_mask = pow(clamp(raw_mask * 1.18, 0.0, 1.0), 0.72);
+    float small_cell_mask = pow(clamp(raw_mask * 1.22, 0.0, 1.0), 0.76);
     return (cell.x <= 6.5) ? small_cell_mask : raw_mask;
+}
+
+float sample_pixel_block_mask(float glyph_slot, vec2 local_uv) {
+    int level = int(clamp(floor(glyph_slot + 0.5), 0.0, 4.0));
+    if (level <= 0) return 0.08;
+    if (level >= 4) return 1.0;
+    int bx = int(floor(clamp(local_uv.x, 0.0, 0.9999) * 2.0));
+    int by = int(floor(clamp(local_uv.y, 0.0, 0.9999) * 2.0));
+    if (level == 1) return (bx == 0 && by == 0) ? 1.0 : 0.15;
+    if (level == 2) return (((bx + by) & 1) == 0) ? 1.0 : 0.32;
+    return !(bx == 1 && by == 1) ? 1.0 : 0.45;
+}
+
+float braille_2x4_threshold(float col, float row) {
+    int idx = int(row) * 2 + int(col);
+    if (idx == 0) return 0.12;
+    if (idx == 1) return 0.52;
+    if (idx == 2) return 0.72;
+    if (idx == 3) return 0.32;
+    if (idx == 4) return 0.22;
+    if (idx == 5) return 0.62;
+    if (idx == 6) return 0.82;
+    return 0.42;
+}
+
+float sample_braille_mask(
+    bool use_prev,
+    vec2 res,
+    vec2 cell,
+    vec2 media_res,
+    vec2 screen_uv,
+    vec2 uv_offset,
+    vec2 local_uv,
+    bool scramble,
+    vec2 cell_idx,
+    float p
+) {
+    float col = floor(clamp(local_uv.x, 0.0, 0.9999) * 2.0);
+    float row = floor(clamp(local_uv.y, 0.0, 0.9999) * 4.0);
+    bool dot_on = false;
+    if (scramble) {
+        float tick = floor(p * 36.0);
+        dot_on = hash21(cell_idx * 3.1 + vec2(col + tick, row + tick * 1.37)) > 0.45;
+    } else {
+        vec4 mapped = compute_cover_uv(res, cell, screen_uv, media_res);
+        vec2 cell_uv = clamp(mapped.xy + uv_offset, vec2(0.0), vec2(1.0));
+        vec2 sub_off = (vec2(col + 0.5, row + 0.5) / vec2(2.0, 4.0) - vec2(0.5)) * mapped.zw;
+        float sub_luma = sample_tex_luma(use_prev, cell_uv + sub_off);
+        float lifted = pow(clamp(sub_luma, 0.0, 1.0), 0.88);
+        float adj = clamp((lifted - 0.5) * uContrast + 0.5, 0.0, 1.0);
+        float dither = (bayer4(cell_idx) - 0.5) * 0.08;
+        dot_on = (sub_luma >= uDarkFloor) && (adj > clamp(braille_2x4_threshold(col, row) + dither, 0.05, 0.92));
+    }
+    vec2 sub_local = fract(clamp(local_uv, vec2(0.0), vec2(0.9999)) * vec2(2.0, 4.0)) - vec2(0.5);
+    float dist = length(sub_local);
+    float dot_shape = 1.0 - smoothstep(0.22, 0.33, dist);
+    return dot_on ? dot_shape : 0.0;
+}
+
+float eval_style_mask(
+    bool use_prev,
+    vec2 res,
+    vec2 cell,
+    vec2 media_res,
+    vec2 screen_uv,
+    vec2 uv_offset,
+    float glyph_slot,
+    vec2 local_uv,
+    bool scramble,
+    vec2 cell_idx,
+    float p
+) {
+    if (uSymbolStyle > 1.5 && uSymbolStyle < 2.5) {
+        return sample_braille_mask(use_prev, res, cell, media_res, screen_uv, uv_offset, local_uv, scramble, cell_idx, p);
+    }
+    if (uSymbolStyle >= 2.5 && uSymbolStyle < 3.5) {
+        return sample_pixel_block_mask(glyph_slot, local_uv);
+    }
+    return sample_glyph_mask(glyph_slot, local_uv, cell);
 }
 
 void main() {
     vec2 res = max(uResolution, vec2(1.0));
-    vec2 cell = max(uCellSize, vec2(1.0));
+    vec2 cell = effective_cell_size(uCellSize);
     vec2 frag_px = qt_TexCoord0 * res;
 
     vec2 cell_idx = floor(frag_px / cell);
@@ -169,14 +290,33 @@ void main() {
     vec2 local_uv = fract(frag_px / cell);
     float scanline = 1.0 - uScanlines * (0.5 + 0.5 * sin(frag_px.y * 3.14159));
 
+    bool is_braille = (uSymbolStyle > 1.5) && (uSymbolStyle < 2.5);
+    bool is_original = (uSymbolStyle >= 3.5);
     float p = clamp(uTransitionProgress, 0.0, 1.0);
     if (uTransitionType < 0.5 || p >= 0.999) {
+        if (is_original) {
+            vec3 orig_rgb = sample_original_cover(false, res, uMediaResolution, qt_TexCoord0, vec2(0.0));
+            fragColor = vec4(orig_rgb * qt_Opacity, qt_Opacity);
+            return;
+        }
         CellEval next_c = eval_cell(false, res, cell, uMediaResolution, screen_uv, vec2(0.0), uColorMode);
-        if (next_c.isBlank > 0.5) {
+        if (next_c.isBlank > 0.5 && !is_braille) {
             fragColor = vec4(uBgColor.rgb * scanline * qt_Opacity, qt_Opacity);
             return;
         }
-        float mask = sample_glyph_mask(next_c.glyphSlot, local_uv, cell);
+        float mask = eval_style_mask(
+            false,
+            res,
+            cell,
+            uMediaResolution,
+            screen_uv,
+            vec2(0.0),
+            next_c.glyphSlot,
+            local_uv,
+            false,
+            cell_idx,
+            p
+        );
         vec3 out_rgb = mix(next_c.cellBg, next_c.fgRgb, mask) * scanline;
         fragColor = vec4(out_rgb * qt_Opacity, qt_Opacity);
         return;
@@ -459,6 +599,14 @@ void main() {
         return;
     }
 
+    if (use_next && is_original) {
+        vec3 next_orig = sample_original_cover(false, res, uMediaResolution, qt_TexCoord0, next_uv_off);
+        float frontier_tint = scramble_glyph ? clamp(frontier_glow + 0.35, 0.0, 1.0) : (frontier_glow * 0.85);
+        vec3 final_orig = mix(next_orig * trough_dim, accent_col, frontier_tint);
+        fragColor = vec4(final_orig * qt_Opacity, qt_Opacity);
+        return;
+    }
+
     CellEval chosen = use_next ? next_c : prev_c;
     float slot = chosen.glyphSlot;
     if (scramble_glyph) {
@@ -483,7 +631,19 @@ void main() {
         return;
     }
 
-    float mask = sample_glyph_mask(slot, glyph_uv, cell);
+    float mask = eval_style_mask(
+        use_next,
+        res,
+        cell,
+        use_next ? uMediaResolution : uPrevMediaResolution,
+        screen_uv,
+        use_next ? next_uv_off : prev_uv_off,
+        slot,
+        glyph_uv,
+        scramble_glyph,
+        cell_idx,
+        p
+    );
     vec3 final_rgb = mix(bg, fg, mask) * scanline;
     fragColor = vec4(final_rgb * qt_Opacity, qt_Opacity);
 }

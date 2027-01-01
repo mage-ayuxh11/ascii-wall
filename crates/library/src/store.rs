@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
-use core_render::{analyze_frames, render_headless_rgba, RgbaFrame, StylePreset, TransitionType};
+use core_render::{
+    analyze_frames, render_headless_rgba, RgbaFrame, StylePreset, SymbolStyle, TransitionType,
+};
 use image::{imageops::FilterType, DynamicImage, RgbaImage};
 use media_decode::image_decode::decode_image;
 
@@ -61,6 +63,21 @@ impl LibraryManager {
             shader_path,
             store,
         })
+    }
+
+    /// Constructs a `LibraryManager` directly from an in-memory `LibraryStore` snapshot.
+    pub fn from_parts(
+        data_dir: PathBuf,
+        state_dir: PathBuf,
+        shader_path: PathBuf,
+        store: LibraryStore,
+    ) -> Self {
+        Self {
+            data_dir,
+            state_dir,
+            shader_path,
+            store,
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -140,13 +157,14 @@ impl LibraryManager {
             _ => None,
         };
 
-        let detail = DetailPreset::from_cell_size(auto_params.recommended_cell_size);
+        let detail = DetailPreset::default();
         let item = LibraryItem {
             id: id.clone(),
             title,
             media_type,
             source_path: canonical,
             style: StylePreset::Truecolor,
+            symbol_style: SymbolStyle::ClassicAscii,
             detail,
             custom_cell_size: None,
             auto_params,
@@ -308,8 +326,10 @@ impl LibraryManager {
             item_id: item.id.clone(),
             source_path: item.source_path.clone(),
             style: item.style,
+            symbol_style: item.symbol_style,
             detail: item.detail,
             cell_size: cfg.cell_size,
+            use_custom_cell_size: cfg.custom_cell_size,
             contrast: cfg.contrast,
             dark_floor: cfg.dark_floor,
             edge_threshold: cfg.edge_threshold,
@@ -320,6 +340,7 @@ impl LibraryManager {
             performance_mode: self.store.performance_mode,
             pause_when_covered: self.store.pause_when_covered,
             auto_eco_on_battery: self.store.auto_eco_on_battery,
+            manual_paused: self.store.manual_paused,
             transition_type: item.transition_type,
             transition_duration_ms: item.transition_duration_ms,
             transition_poster_path: item.thumb_poster_path.clone(),
@@ -332,6 +353,66 @@ impl LibraryManager {
         let path = self.active_json_path();
         fs::write(&path, serde_json::to_vec_pretty(&state)?)?;
         Ok(path)
+    }
+
+    /// Updates `manual_paused` in both `library.json` and `active.json` (if present).
+    pub fn set_manual_paused_state(&mut self, paused: bool) -> Result<(), LibraryError> {
+        self.store.manual_paused = paused;
+        self.save()?;
+        if let Some(mut active) = self.load_active_state() {
+            active.manual_paused = paused;
+            fs::create_dir_all(&self.state_dir)?;
+            let path = self.active_json_path();
+            let tmp = path.with_extension("json.tmp");
+            fs::write(&tmp, serde_json::to_vec_pretty(&active)?)?;
+            fs::rename(tmp, path)?;
+        }
+        Ok(())
+    }
+
+    /// Picks the next wallpaper ID matching `store.playlist` rules (`Sequential` or `Shuffle`).
+    pub fn pick_next_playlist_item(&self, current_id: Option<&str>, seed: u64) -> Option<String> {
+        let candidates: Vec<&LibraryItem> = self
+            .store
+            .items
+            .iter()
+            .filter(|i| self.store.playlist.source.matches(i.media_type))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        if candidates.len() == 1 {
+            let only = &candidates[0].id;
+            return if current_id == Some(only.as_str()) {
+                None
+            } else {
+                Some(only.clone())
+            };
+        }
+
+        match self.store.playlist.order {
+            crate::types::PlaylistOrder::Sequential => {
+                let next_idx = match current_id
+                    .and_then(|cid| candidates.iter().position(|i| i.id == cid))
+                {
+                    Some(idx) => (idx + 1) % candidates.len(),
+                    None => 0,
+                };
+                Some(candidates[next_idx].id.clone())
+            }
+            crate::types::PlaylistOrder::Shuffle => {
+                let pool: Vec<&LibraryItem> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|i| Some(i.id.as_str()) != current_id)
+                    .collect();
+                let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^= z >> 31;
+                Some(pool[(z as usize) % pool.len()].id.clone())
+            }
+        }
     }
 }
 

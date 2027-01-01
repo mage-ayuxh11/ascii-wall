@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use core_render::{
-    AutoTuneParams, CellSize, ColorMode, PerformanceMode, RenderConfig, StylePreset, TransitionType,
+    AutoTuneParams, CellSize, ColorMode, PerformanceMode, RenderConfig, StylePreset, SymbolStyle,
+    TransitionType,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,84 @@ fn default_transition_ms() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_playlist_interval_secs() -> u32 {
+    900
+}
+
+/// Source pool for Auto-Cycle playlists.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistSource {
+    #[default]
+    AllLibrary,
+    ImagesOnly,
+    VideosOnly,
+}
+
+impl PlaylistSource {
+    pub const ALL: [Self; 3] = [Self::AllLibrary, Self::ImagesOnly, Self::VideosOnly];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AllLibrary => "All Library",
+            Self::ImagesOnly => "Images Only",
+            Self::VideosOnly => "Videos Only",
+        }
+    }
+
+    pub const fn matches(self, media_type: MediaType) -> bool {
+        match self {
+            Self::AllLibrary => true,
+            Self::ImagesOnly => matches!(media_type, MediaType::Image),
+            Self::VideosOnly => matches!(media_type, MediaType::Video),
+        }
+    }
+}
+
+/// Ordering strategy for Auto-Cycle playlists.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistOrder {
+    #[default]
+    Sequential,
+    Shuffle,
+}
+
+impl PlaylistOrder {
+    pub const ALL: [Self; 2] = [Self::Sequential, Self::Shuffle];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sequential => "Sequential",
+            Self::Shuffle => "Shuffle",
+        }
+    }
+}
+
+/// Persistent Auto-Cycle playlist configuration stored in `library.json`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub source: PlaylistSource,
+    #[serde(default = "default_playlist_interval_secs")]
+    pub interval_secs: u32,
+    #[serde(default)]
+    pub order: PlaylistOrder,
+}
+
+impl Default for PlaylistConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            source: PlaylistSource::AllLibrary,
+            interval_secs: default_playlist_interval_secs(),
+            order: PlaylistOrder::Sequential,
+        }
+    }
 }
 
 /// Media category stored in the library.
@@ -56,58 +135,83 @@ impl GpuBackend {
     }
 }
 
-/// Cell-size detail level preset exposed in Studio UI.
+/// Cell-size detail tier exposed in Studio UI (persisted variants remain backward-compatible).
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DetailPreset {
-    Micro,
-    Fine,
     #[default]
+    Micro,
+    #[serde(alias = "normal")]
+    Fine,
+    #[serde(alias = "large")]
     Crisp,
-    #[serde(alias = "balanced", alias = "retro")]
+    #[serde(alias = "bold", alias = "balanced", alias = "retro")]
     Sharp,
+    Custom,
 }
 
 impl DetailPreset {
-    pub const ALL: [Self; 4] = [Self::Micro, Self::Fine, Self::Crisp, Self::Sharp];
+    pub const ALL: [Self; 5] = [Self::Micro, Self::Fine, Self::Crisp, Self::Sharp, Self::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Micro => "Micro 4x8",
-            Self::Fine => "Fine 5x9",
-            Self::Crisp => "Crisp 5x10",
-            Self::Sharp => "Sharp 6x12",
+            Self::Micro => "Fine",
+            Self::Fine => "Normal",
+            Self::Crisp => "Large",
+            Self::Sharp => "Bold",
+            Self::Custom => "Custom",
         }
     }
 
     pub fn cell_size(self) -> CellSize {
         match self {
-            Self::Micro => CellSize {
+            Self::Micro | Self::Custom => CellSize {
                 width: 4,
                 height: 8,
             },
             Self::Fine => CellSize {
                 width: 5,
-                height: 9,
-            },
-            Self::Crisp => CellSize {
-                width: 5,
                 height: 10,
             },
-            Self::Sharp => CellSize {
+            Self::Crisp => CellSize {
                 width: 6,
                 height: 12,
+            },
+            Self::Sharp => CellSize {
+                width: 8,
+                height: 16,
             },
         }
     }
 
     pub fn from_cell_size(cs: CellSize) -> Self {
-        match (cs.width, cs.height) {
-            (w, _) if w <= 4 => Self::Micro,
-            (5, h) if h <= 9 => Self::Fine,
-            (5, _) => Self::Crisp,
+        match cs.width {
+            w if w <= 4 => Self::Micro,
+            5 => Self::Fine,
+            6 => Self::Crisp,
             _ => Self::Sharp,
         }
+    }
+
+    /// Returns the optimal default Detail preset when switching to `style`.
+    pub const fn default_for_style(style: SymbolStyle) -> Self {
+        match style {
+            SymbolStyle::ClassicAscii => Self::Micro, // Fine 4x8
+            SymbolStyle::BrailleDots => Self::Fine,   // Normal 8x16
+            SymbolStyle::PixelBlocks => Self::Micro,  // Fine 6x6
+            SymbolStyle::Original => Self::Micro,
+        }
+    }
+}
+
+/// Extension helper providing `SymbolStyle::default_detail_preset()` for library items & Studio.
+pub trait SymbolStyleDetailExt {
+    fn default_detail_preset(self) -> DetailPreset;
+}
+
+impl SymbolStyleDetailExt for SymbolStyle {
+    fn default_detail_preset(self) -> DetailPreset {
+        DetailPreset::default_for_style(self)
     }
 }
 
@@ -130,6 +234,8 @@ pub struct LibraryItem {
     pub source_path: PathBuf,
     pub style: StylePreset,
     #[serde(default)]
+    pub symbol_style: SymbolStyle,
+    #[serde(default)]
     pub detail: DetailPreset,
     #[serde(default)]
     pub custom_cell_size: Option<CellSize>,
@@ -147,15 +253,30 @@ pub struct LibraryItem {
 }
 
 impl LibraryItem {
-    /// Returns the effective cell size (custom override or selected detail preset).
+    /// Returns true if exact custom cell dimensions are active on this item.
+    pub fn uses_custom_cell_size(&self) -> bool {
+        self.detail == DetailPreset::Custom || self.custom_cell_size.is_some()
+    }
+
+    /// Returns the stored/effective base cell size (clamped custom W×H when Custom, else preset base).
     pub fn effective_cell_size(&self) -> CellSize {
-        self.custom_cell_size.unwrap_or_else(|| self.detail.cell_size())
+        if self.detail == DetailPreset::Custom {
+            self.custom_cell_size
+                .unwrap_or_else(|| self.symbol_style.scale_cell_size(DetailPreset::Fine.cell_size()))
+                .clamp_custom()
+        } else if let Some(cs) = self.custom_cell_size {
+            cs.clamp_custom()
+        } else {
+            self.detail.cell_size()
+        }
     }
 
     /// Computes the effective `RenderConfig` combining auto-tuned defaults, style preset,
     /// detail level, and any manual overrides.
     pub fn effective_render_config(&self, shader_path: PathBuf) -> RenderConfig {
         let mut cfg = self.style.to_render_config(&self.auto_params);
+        cfg.symbol_style = self.symbol_style;
+        cfg.custom_cell_size = self.uses_custom_cell_size();
         cfg.cell_size = self.effective_cell_size();
         cfg.shader_path = shader_path;
 
@@ -195,6 +316,12 @@ pub struct LibraryStore {
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
     #[serde(default)]
+    pub playlist: PlaylistConfig,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub manual_paused: bool,
+    #[serde(default)]
     pub seeded_starters: bool,
     #[serde(default)]
     pub transition_nonce: u64,
@@ -210,6 +337,9 @@ impl Default for LibraryStore {
             pause_when_covered: true,
             auto_eco_on_battery: true,
             check_for_updates: true,
+            playlist: PlaylistConfig::default(),
+            minimize_to_tray: false,
+            manual_paused: false,
             seeded_starters: false,
             transition_nonce: 0,
             items: Vec::new(),
@@ -223,8 +353,12 @@ pub struct ActiveWallpaperState {
     pub item_id: String,
     pub source_path: PathBuf,
     pub style: StylePreset,
+    #[serde(default)]
+    pub symbol_style: SymbolStyle,
     pub detail: DetailPreset,
     pub cell_size: CellSize,
+    #[serde(default)]
+    pub use_custom_cell_size: bool,
     pub contrast: f32,
     pub dark_floor: f32,
     pub edge_threshold: f32,
@@ -239,6 +373,8 @@ pub struct ActiveWallpaperState {
     pub pause_when_covered: bool,
     #[serde(default = "default_true")]
     pub auto_eco_on_battery: bool,
+    #[serde(default)]
+    pub manual_paused: bool,
     #[serde(default)]
     pub transition_type: TransitionType,
     #[serde(default = "default_transition_ms")]

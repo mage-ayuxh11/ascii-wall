@@ -1,3 +1,4 @@
+pub mod apply;
 pub mod community;
 pub mod error;
 pub mod starters;
@@ -6,6 +7,10 @@ pub mod types;
 pub mod updates;
 pub mod video_cli;
 
+pub use apply::{
+    apply_next_wallpaper, apply_wallpaper, build_daemon_args, build_plasma_evaluate_script,
+    set_manual_paused, sync_runtime_settings, ApplyError,
+};
 pub use community::{
     build_share_issue_url, download_wallpaper_cached, ensure_cached_video_thumbnail,
     extract_categories, fetch_or_create_image_thumbnail, fetch_or_create_video_thumbnail,
@@ -18,7 +23,8 @@ pub use starters::ensure_starter_wallpapers;
 pub use store::LibraryManager;
 pub use types::{
     ActiveWallpaperState, DetailPreset, GpuBackend, LibraryItem, LibraryStore, ManualOverrides,
-    MediaType, LIBRARY_SCHEMA_VERSION,
+    MediaType, PlaylistConfig, PlaylistOrder, PlaylistSource, SymbolStyleDetailExt,
+    LIBRARY_SCHEMA_VERSION,
 };
 pub use updates::{
     cached_available_update, check_for_updates_now, dismiss_update_tag, is_newer_version,

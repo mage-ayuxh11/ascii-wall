@@ -296,3 +296,208 @@ fn transition_preview_renderer_renders_all_modes_cleanly() {
     }
     preview.finish_transition();
 }
+
+#[test]
+fn headless_renders_all_symbol_styles() {
+    use core_render::{SymbolStyle, TransitionPreviewRenderer, TransitionType};
+
+    let shader_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/ascii.wgsl");
+    let src = RgbaFrame::new(
+        160,
+        96,
+        (0..(160 * 96))
+            .flat_map(|i| {
+                let x = (i % 160) as u8;
+                let y = (i / 160) as u8;
+                let wave = (((x / 8) + (y / 8)) % 2) * 35;
+                [
+                    x.saturating_mul(2).saturating_add(wave),
+                    y.saturating_mul(2).saturating_add(wave),
+                    170,
+                    255,
+                ]
+            })
+            .collect(),
+    )
+    .expect("valid gradient frame");
+
+    fn diff_fraction(a: &RgbaFrame, b: &RgbaFrame) -> f32 {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        let total_px = (a.width * a.height) as f32;
+        let diff_px = a
+            .data
+            .chunks_exact(4)
+            .zip(b.data.chunks_exact(4))
+            .filter(|(pa, pb)| {
+                pa[0].abs_diff(pb[0]) > 8 || pa[1].abs_diff(pb[1]) > 8 || pa[2].abs_diff(pb[2]) > 8
+            })
+            .count();
+        diff_px as f32 / total_px
+    }
+
+    let mut headless_outputs = Vec::new();
+    for style in SymbolStyle::ALL {
+        let cfg = RenderConfig {
+            cell_size: CellSize {
+                width: 8,
+                height: 16,
+            },
+            symbol_style: style,
+            shader_path: shader_path.clone(),
+            ..RenderConfig::default()
+        };
+        let out = render_headless_rgba(&src, 320, 192, &cfg).expect("render symbol style");
+        assert_eq!((out.width, out.height), (320, 192));
+        assert!(
+            out.data
+                .chunks_exact(4)
+                .any(|px| px[0] > 30 || px[1] > 30 || px[2] > 30),
+            "{style:?} output was unexpectedly dark"
+        );
+        headless_outputs.push((style, out));
+    }
+
+    // Also verify a single reused TransitionPreviewRenderer updates atlas + uniforms across style switches.
+    let initial_cfg = RenderConfig {
+        cell_size: CellSize {
+            width: 8,
+            height: 16,
+        },
+        symbol_style: SymbolStyle::ClassicAscii,
+        shader_path: shader_path.clone(),
+        ..RenderConfig::default()
+    };
+    let mut reused = TransitionPreviewRenderer::new(320, 192, initial_cfg)
+        .expect("create reused preview renderer");
+    let mut reused_outputs = Vec::new();
+    for style in SymbolStyle::ALL {
+        let cfg = RenderConfig {
+            cell_size: CellSize {
+                width: 8,
+                height: 16,
+            },
+            symbol_style: style,
+            shader_path: shader_path.clone(),
+            ..RenderConfig::default()
+        };
+        reused
+            .prepare(None, None, &src, cfg, TransitionType::None, 1.0)
+            .expect("prepare reused style");
+        let out = reused
+            .render_frame(TransitionType::None, 1.0)
+            .expect("render reused style");
+        reused_outputs.push((style, out));
+    }
+
+    let mut micro_outputs = Vec::new();
+    for style in SymbolStyle::ALL {
+        let cfg = RenderConfig {
+            cell_size: CellSize {
+                width: 4,
+                height: 8,
+            },
+            symbol_style: style,
+            shader_path: shader_path.clone(),
+            ..RenderConfig::default()
+        };
+        let out = render_headless_rgba(&src, 320, 192, &cfg).expect("render 4x8 symbol style");
+        micro_outputs.push((style, out));
+    }
+
+    for outputs in [&headless_outputs, &reused_outputs, &micro_outputs] {
+        for i in 0..outputs.len() {
+            for j in (i + 1)..outputs.len() {
+                let frac = diff_fraction(&outputs[i].1, &outputs[j].1);
+                assert!(
+                    frac > 0.05,
+                    "styles {:?} and {:?} differed by only {:.2}% of pixels",
+                    outputs[i].0,
+                    outputs[j].0,
+                    frac * 100.0
+                );
+            }
+        }
+    }
+
+    // Verify every tight Detail tier (Fine 4x8, Normal 5x10, Large 6x12, Bold 8x16) scales visibly
+    // for all 3 ASCII/glyph SymbolStyles.
+    let detail_tiers = [
+        CellSize { width: 4, height: 8 },
+        CellSize { width: 5, height: 10 },
+        CellSize { width: 6, height: 12 },
+        CellSize { width: 8, height: 16 },
+    ];
+    for style in [
+        SymbolStyle::ClassicAscii,
+        SymbolStyle::BrailleDots,
+        SymbolStyle::PixelBlocks,
+    ] {
+        let mut tier_outputs = Vec::new();
+        for &cs in &detail_tiers {
+            let cfg = RenderConfig {
+                cell_size: cs,
+                symbol_style: style,
+                shader_path: shader_path.clone(),
+                ..RenderConfig::default()
+            };
+            let out = render_headless_rgba(&src, 320, 192, &cfg).expect("render detail tier");
+            tier_outputs.push((cs, out));
+        }
+        for i in 0..tier_outputs.len() {
+            for j in (i + 1)..tier_outputs.len() {
+                let frac = diff_fraction(&tier_outputs[i].1, &tier_outputs[j].1);
+                assert!(
+                    frac > 0.03,
+                    "style {:?} detail tiers {} and {} differed by only {:.2}% of pixels",
+                    style,
+                    tier_outputs[i].0,
+                    tier_outputs[j].0,
+                    frac * 100.0
+                );
+            }
+        }
+    }
+
+    // Verify custom_cell_size bypasses automatic style scaling (e.g., PixelBlocks at exact 9x14 vs 14x14).
+    let custom_cfg = RenderConfig {
+        cell_size: CellSize {
+            width: 9,
+            height: 14,
+        },
+        custom_cell_size: true,
+        symbol_style: SymbolStyle::PixelBlocks,
+        shader_path: shader_path.clone(),
+        ..RenderConfig::default()
+    };
+    let scaled_bold_cfg = RenderConfig {
+        cell_size: CellSize {
+            width: 8,
+            height: 16,
+        },
+        custom_cell_size: false,
+        symbol_style: SymbolStyle::PixelBlocks,
+        shader_path,
+        ..RenderConfig::default()
+    };
+    assert_eq!(
+        custom_cfg.effective_cell_size(),
+        CellSize {
+            width: 9,
+            height: 14
+        }
+    );
+    assert_eq!(
+        scaled_bold_cfg.effective_cell_size(),
+        CellSize {
+            width: 14,
+            height: 14
+        }
+    );
+    let custom_out = render_headless_rgba(&src, 320, 192, &custom_cfg).expect("render custom blocks");
+    let bold_out =
+        render_headless_rgba(&src, 320, 192, &scaled_bold_cfg).expect("render scaled blocks");
+    assert!(
+        diff_fraction(&custom_out, &bold_out) > 0.05,
+        "custom exact cell size did not bypass style scaling"
+    );
+}

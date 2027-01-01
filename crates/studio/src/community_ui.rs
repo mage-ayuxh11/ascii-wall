@@ -15,10 +15,11 @@ use library::{
 };
 
 use crate::app::{
-    clean_display_title, draw_choice_pill, draw_pill_badge, draw_section_heading,
-    paint_overlay_pill, ACCENT_CYAN, ACCENT_CYAN_TEXT, ACCENT_CYAN_TINT, BG_CARD, BG_CARD_HOVER,
-    BG_PANEL, BG_TRACK, BG_WINDOW, BORDER_HOVER, BORDER_SUBTLE, CTA_FILL, CTA_TEXT, DANGER_RED,
-    DANGER_RED_BG, TEXT_MUTED, TEXT_PRIMARY,
+    clean_display_title, compute_grid_columns, draw_choice_pill, draw_pill_badge,
+    draw_section_heading, paint_overlay_pill, paint_overlay_pill_right, split_row_widths,
+    ACCENT_CYAN, ACCENT_CYAN_TEXT, ACCENT_CYAN_TINT, BG_CARD, BG_CARD_HOVER, BG_PANEL, BG_TRACK,
+    BG_WINDOW, BORDER_HOVER, BORDER_SUBTLE, CTA_FILL, CTA_TEXT, DANGER_RED, DANGER_RED_BG,
+    TEXT_MUTED, TEXT_PRIMARY, UI_CARD_GAP, UI_CARD_RADIUS,
 };
 
 const IMAGE_THUMB_WORKERS: usize = 3;
@@ -134,6 +135,8 @@ pub struct CommunityState {
     pub loading_tree: bool,
     pub resolving_repo: bool,
     pub downloading_key: Option<String>,
+    pub show_custom_repo_bar: bool,
+    pub status_notice: Option<(String, bool)>,
     pub manifest_synced_once: bool,
     pub tree_error: Option<String>,
     thumb_pending: HashSet<String>,
@@ -188,6 +191,8 @@ impl CommunityState {
             loading_tree: false,
             resolving_repo: false,
             downloading_key: None,
+            show_custom_repo_bar: false,
+            status_notice: None,
             manifest_synced_once: false,
             tree_error: None,
             thumb_pending: HashSet::new(),
@@ -277,6 +282,10 @@ impl CommunityState {
             return;
         }
         self.downloading_key = Some(key);
+        self.status_notice = Some((
+            format!("Downloading {}…", clean_display_title(&wallpaper.name)),
+            false,
+        ));
         let data_dir = library.data_dir().to_path_buf();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -368,6 +377,13 @@ impl CommunityState {
                             Ok(list) => {
                                 self.items = list.clone();
                                 self.tree_error = None;
+                                let still_present = self.selected_wallpaper.as_ref().is_some_and(|sel| {
+                                    let k = wallpaper_key(sel);
+                                    list.iter().any(|w| wallpaper_key(w) == k)
+                                });
+                                if !still_present {
+                                    self.selected_wallpaper = list.first().cloned();
+                                }
                             }
                             Err(err) => {
                                 self.items.clear();
@@ -378,23 +394,50 @@ impl CommunityState {
                 }
                 CommunityEvent::CustomRepoResolved { result } => {
                     self.resolving_repo = false;
-                    if let Ok(pack) = result {
-                        if let Some(existing) = self.packs.iter_mut().find(|p| p.id == pack.id) {
-                            *existing = pack.clone();
-                        } else {
-                            self.packs.push(pack.clone());
+                    match result {
+                        Ok(pack) => {
+                            if let Some(existing) =
+                                self.packs.iter_mut().find(|p| p.id == pack.id)
+                            {
+                                *existing = pack.clone();
+                            } else {
+                                self.packs.push(pack.clone());
+                            }
+                            let _ = save_custom_packs(library.data_dir(), &self.packs);
+                            self.selected_pack_id = Some(pack.id.clone());
+                            self.selected_category = None;
+                            self.selected_wallpaper = None;
+                            self.repo_input.clear();
+                            self.root_path_input.clear();
+                            self.show_custom_repo_bar = false;
+                            self.status_notice =
+                                Some((format!("Added {}", pack.name), false));
+                            self.trigger_tree_fetch(library, pack.clone(), true);
                         }
-                        let _ = save_custom_packs(library.data_dir(), &self.packs);
-                        self.selected_pack_id = Some(pack.id.clone());
-                        self.selected_category = None;
-                        self.selected_wallpaper = None;
-                        self.repo_input.clear();
-                        self.root_path_input.clear();
-                        self.trigger_tree_fetch(library, pack.clone(), true);
+                        Err(err) => {
+                            self.status_notice =
+                                Some((format!("Repo error: {err}"), true));
+                        }
                     }
                 }
-                CommunityEvent::WallpaperDownloaded { .. } => {
+                CommunityEvent::WallpaperDownloaded {
+                    wallpaper,
+                    result,
+                    ..
+                } => {
                     self.downloading_key = None;
+                    match result {
+                        Ok(_) => {
+                            self.status_notice = Some((
+                                format!("Ready: {}", clean_display_title(&wallpaper.name)),
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            self.status_notice =
+                                Some((format!("Download failed: {err}"), true));
+                        }
+                    }
                 }
                 CommunityEvent::ThumbReady { key, ok } => {
                     self.thumb_pending.remove(key);
@@ -503,6 +546,7 @@ pub enum CommunityInspectorAction {
         auto_apply: bool,
     },
     SelectLocalItem(String),
+    ApplyLocalItem(String),
     OpenGithubUrl(String),
 }
 
@@ -567,6 +611,7 @@ pub enum CommunityGridAction {
         auto_apply: bool,
     },
     SelectLocal(String),
+    ApplyLocal(String),
     RefreshSelectedPack,
     SyncManifest,
     RemoveCustomPack(String),
@@ -590,15 +635,24 @@ pub fn draw_community_panel(
                 .inner_margin(Margin::same(16)),
         )
         .show(ui, |ui| {
-            // Top bar: Pack selector + Add GitHub Repo + Refresh / Share.
+            // Compact 2-row Community toolbar:
+            // Row 1: Pack switcher + All/Images/Videos filters + Refresh / + Custom Repo / Share.
+            // Row 2: Sleek attribution strip ("Curated by @owner · GitHub >") + folder chips (if >1).
+            let (total_n, img_n, vid_n) = community.media_counts();
+            let categories = extract_categories(&community.items);
+            if categories.len() <= 1 && community.selected_category.is_some() {
+                community.selected_category = None;
+            }
+
             egui::Frame::new()
                 .fill(BG_PANEL)
                 .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(Margin::same(12))
+                .corner_radius(CornerRadius::same(UI_CARD_RADIUS))
+                .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
+                    // Row 1: Pack pills + Media filters on left, Sync / Custom Repo / Share on right.
                     ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                         for pack in &community.packs {
                             let active =
                                 community.selected_pack_id.as_deref() == Some(pack.id.as_str());
@@ -607,17 +661,19 @@ pub fn draw_community_panel(
                             } else {
                                 pack.name.clone()
                             };
-                            if draw_choice_pill(ui, &label, active, egui::vec2(0.0, 28.0))
+                            if draw_choice_pill(ui, &label, active, egui::vec2(0.0, 26.0))
                                 && !active
                             {
                                 community.selected_pack_id = Some(pack.id.clone());
                                 community.selected_category = None;
                                 community.selected_wallpaper = None;
+                                community.status_notice = None;
                                 if let Some(cached) = load_cached_pack_tree(library.data_dir(), pack)
                                 {
                                     community.items = cached;
                                     community.loading_tree = false;
                                     community.tree_error = None;
+                                    community.selected_wallpaper = community.items.first().cloned();
                                 } else {
                                     action = CommunityGridAction::RefreshSelectedPack;
                                 }
@@ -629,7 +685,7 @@ pub fn draw_community_panel(
                                 .fill(DANGER_RED_BG)
                                 .stroke(Stroke::new(1.0, DANGER_RED))
                                 .corner_radius(CornerRadius::same(6))
-                                .min_size(egui::vec2(26.0, 28.0));
+                                .min_size(egui::vec2(24.0, 26.0));
                                 if ui
                                     .add(del_btn)
                                     .on_hover_text("Remove custom repository")
@@ -642,7 +698,57 @@ pub fn draw_community_panel(
                             }
                         }
 
+                        if total_n > 0 {
+                            ui.separator();
+                            for (mf, label) in [
+                                (CommunityMediaFilter::All, format!("All {total_n}")),
+                                (CommunityMediaFilter::Images, format!("Images {img_n}")),
+                                (CommunityMediaFilter::Videos, format!("Videos {vid_n}")),
+                            ] {
+                                let active = community.media_filter == mf;
+                                if draw_choice_pill(ui, &label, active, egui::vec2(0.0, 26.0))
+                                    && !active
+                                {
+                                    community.media_filter = mf;
+                                }
+                            }
+                        }
+
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if let Some(pack) = community.selected_pack() {
+                                let share_btn = egui::Button::new(
+                                    RichText::new("Share")
+                                        .size(12.0)
+                                        .color(ACCENT_CYAN_TEXT),
+                                )
+                                .fill(ACCENT_CYAN_TINT)
+                                .stroke(Stroke::new(1.0, ACCENT_CYAN))
+                                .corner_radius(CornerRadius::same(7))
+                                .min_size(egui::vec2(62.0, 26.0));
+                                if ui
+                                    .add(share_btn)
+                                    .on_hover_text(
+                                        "Share this pack with the community via a GitHub issue",
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    action =
+                                        CommunityGridAction::OpenUrl(build_share_issue_url(pack));
+                                }
+                            }
+
+                            let toggle_active = community.show_custom_repo_bar;
+                            if draw_choice_pill(
+                                ui,
+                                "+ Custom Repo",
+                                toggle_active,
+                                egui::vec2(0.0, 26.0),
+                            ) {
+                                community.show_custom_repo_bar = !community.show_custom_repo_bar;
+                            }
+
                             let refresh_txt =
                                 if community.loading_tree || community.loading_manifest {
                                     "Syncing…"
@@ -655,7 +761,7 @@ pub fn draw_community_panel(
                             .fill(BG_CARD)
                             .stroke(Stroke::new(1.0, BORDER_SUBTLE))
                             .corner_radius(CornerRadius::same(7))
-                            .min_size(egui::vec2(84.0, 28.0));
+                            .min_size(egui::vec2(72.0, 26.0));
                             if ui
                                 .add_enabled(
                                     !community.loading_tree && !community.loading_manifest,
@@ -666,102 +772,71 @@ pub fn draw_community_panel(
                             {
                                 action = CommunityGridAction::SyncManifest;
                             }
-
-                            if let Some(pack) = community.selected_pack() {
-                                let share_btn = egui::Button::new(
-                                    RichText::new("Share with Community")
-                                        .size(12.0)
-                                        .color(ACCENT_CYAN_TEXT),
-                                )
-                                .fill(ACCENT_CYAN_TINT)
-                                .stroke(Stroke::new(1.0, ACCENT_CYAN))
-                                .corner_radius(CornerRadius::same(7))
-                                .min_size(egui::vec2(146.0, 28.0));
-                                if ui
-                                    .add(share_btn)
-                                    .on_hover_text(
-                                        "Open a pre-filled community pack submission issue on GitHub",
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    action =
-                                        CommunityGridAction::OpenUrl(build_share_issue_url(pack));
-                                }
-                            }
                         });
                     });
 
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(
-                            RichText::new("+ Add GitHub Repo")
-                                .size(12.0)
+                    // Expandable inline custom repo bar (only visible when "+ Custom Repo" is toggled).
+                    if community.show_custom_repo_bar {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let repo_resp = ui.add(
+                                egui::TextEdit::singleline(&mut community.repo_input)
+                                    .hint_text("https://github.com/owner/repo")
+                                    .desired_width((ui.available_width() - 230.0).max(150.0)),
+                            );
+                            ui.add(
+                                egui::TextEdit::singleline(&mut community.root_path_input)
+                                    .hint_text("Folder (optional)")
+                                    .desired_width(115.0),
+                            );
+                            let enter_submit = repo_resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let add_btn = egui::Button::new(
+                                RichText::new(if community.resolving_repo {
+                                    "Adding…"
+                                } else {
+                                    "Browse Repo"
+                                })
                                 .strong()
-                                .color(TEXT_MUTED),
-                        );
-                        let repo_resp = ui.add(
-                            egui::TextEdit::singleline(&mut community.repo_input)
-                                .hint_text("https://github.com/owner/repo")
-                                .desired_width((ui.available_width() - 250.0).max(160.0)),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut community.root_path_input)
-                                .hint_text("Folder (optional)")
-                                .desired_width(120.0),
-                        );
-                        let enter_submit = repo_resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        let add_btn = egui::Button::new(
-                            RichText::new(if community.resolving_repo {
-                                "Adding…"
-                            } else {
-                                "Browse Repo"
-                            })
-                            .strong()
-                            .size(12.0)
-                            .color(CTA_TEXT),
-                        )
-                        .fill(CTA_FILL)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(7))
-                        .min_size(egui::vec2(96.0, 28.0));
-                        if (ui
-                            .add_enabled(!community.resolving_repo, add_btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                            || enter_submit)
-                            && !community.repo_input.trim().is_empty()
-                        {
-                            community.trigger_add_repo();
-                        }
-                    });
+                                .size(12.0)
+                                .color(CTA_TEXT),
+                            )
+                            .fill(CTA_FILL)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(egui::vec2(96.0, 26.0));
+                            if (ui
+                                .add_enabled(!community.resolving_repo, add_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                                || enter_submit)
+                                && !community.repo_input.trim().is_empty()
+                            {
+                                community.trigger_add_repo();
+                            }
+                        });
+                    }
 
-                    // Credit bar on every pack.
+                    // Row 2: Compact muted attribution strip (+ subfolder chips when >1 folder).
                     if let Some(pack) = community.selected_pack().cloned() {
-                        ui.add_space(8.0);
-                        ui.separator();
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(10.0, 4.0);
-                            draw_pill_badge(
-                                ui,
-                                &format!("Curated by @{}", pack.owner),
-                                ACCENT_CYAN_TINT,
-                                ACCENT_CYAN,
-                                ACCENT_CYAN_TEXT,
-                                false,
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                            ui.label(
+                                RichText::new(format!("Curated by @{}", pack.owner))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
                             );
-                            let gh_link = egui::Button::new(
-                                RichText::new("GitHub >").size(12.0).color(TEXT_PRIMARY),
+                            let gh_btn = egui::Button::new(
+                                RichText::new("GitHub >")
+                                    .size(11.5)
+                                    .color(ACCENT_CYAN_TEXT),
                             )
-                            .fill(BG_CARD)
-                            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(egui::vec2(76.0, 24.0));
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE);
                             if ui
-                                .add(gh_link)
+                                .add(gh_btn)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -769,65 +844,47 @@ pub fn draw_community_panel(
                             }
                             if !pack.description.is_empty() {
                                 ui.label(
-                                    RichText::new(&pack.description)
-                                        .size(12.0)
+                                    RichText::new(format!("· {}", pack.description))
+                                        .size(11.5)
                                         .color(TEXT_MUTED),
                                 );
+                            }
+
+                            if categories.len() > 1 {
+                                ui.separator();
+                                let all_cats = community.selected_category.is_none();
+                                if draw_choice_pill(
+                                    ui,
+                                    "All Folders",
+                                    all_cats,
+                                    egui::vec2(0.0, 22.0),
+                                ) && !all_cats
+                                {
+                                    community.selected_category = None;
+                                }
+                                for cat in &categories {
+                                    let count = community
+                                        .items
+                                        .iter()
+                                        .filter(|i| &i.category == cat)
+                                        .count();
+                                    let active = community.selected_category.as_deref()
+                                        == Some(cat.as_str());
+                                    if draw_choice_pill(
+                                        ui,
+                                        &format!("{cat} ({count})"),
+                                        active,
+                                        egui::vec2(0.0, 22.0),
+                                    ) {
+                                        community.selected_category = Some(cat.clone());
+                                    }
+                                }
                             }
                         });
                     }
                 });
 
-            ui.add_space(10.0);
-
-            // Media-type filter chips (All / Images / Videos) + subfolder category chips when multiple exist.
-            let (total_n, img_n, vid_n) = community.media_counts();
-            let categories = extract_categories(&community.items);
-            if total_n > 0 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    for (mf, label) in [
-                        (CommunityMediaFilter::All, format!("All ({total_n})")),
-                        (CommunityMediaFilter::Images, format!("Images ({img_n})")),
-                        (CommunityMediaFilter::Videos, format!("Videos ({vid_n})")),
-                    ] {
-                        let active = community.media_filter == mf;
-                        if draw_choice_pill(ui, &label, active, egui::vec2(0.0, 26.0)) && !active {
-                            community.media_filter = mf;
-                        }
-                    }
-
-                    if categories.len() > 1 {
-                        ui.separator();
-                        let all_cats = community.selected_category.is_none();
-                        if draw_choice_pill(ui, "All Folders", all_cats, egui::vec2(0.0, 26.0))
-                            && !all_cats
-                        {
-                            community.selected_category = None;
-                        }
-                        for cat in categories {
-                            let count = community
-                                .items
-                                .iter()
-                                .filter(|i| i.category == cat)
-                                .count();
-                            let active =
-                                community.selected_category.as_deref() == Some(cat.as_str());
-                            if draw_choice_pill(
-                                ui,
-                                &format!("{cat} ({count})"),
-                                active,
-                                egui::vec2(0.0, 26.0),
-                            ) {
-                                community.selected_category = Some(cat);
-                            }
-                        }
-                    } else if community.selected_category.is_some() {
-                        community.selected_category = None;
-                    }
-                });
-                ui.add_space(10.0);
-            }
+            ui.add_space(12.0);
 
             if community.loading_tree && community.items.is_empty() {
                 ui.centered_and_justified(|ui| {
@@ -866,16 +923,11 @@ pub fn draw_community_panel(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let avail_w = ui.available_width();
-                    let gap = 14.0;
-                    let cols = ((avail_w + gap) / 250.0).floor().clamp(2.0, 5.0) as usize;
-                    let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32)
-                        .floor()
-                        .max(150.0);
-                    let preview_h = (card_w * 9.0 / 16.0).round();
+                    let (cols, card_w, preview_h) = compute_grid_columns(avail_w);
 
                     for row in visible.chunks(cols) {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
+                            ui.spacing_mut().item_spacing.x = UI_CARD_GAP;
                             for item in row {
                                 let card_action = draw_community_card(
                                     ui,
@@ -893,7 +945,7 @@ pub fn draw_community_panel(
                                 }
                             }
                         });
-                        ui.add_space(gap);
+                        ui.add_space(UI_CARD_GAP);
                     }
                 });
         });
@@ -1034,19 +1086,31 @@ fn draw_community_card(
         TEXT_PRIMARY,
     );
 
-    if imported_item.is_some() {
-        paint_overlay_pill(
+    if is_downloading {
+        paint_overlay_pill_right(
             ui.painter(),
-            egui::pos2(thumb_rect.max.x - 80.0, thumb_rect.min.y + 8.0),
-            "IN LIBRARY",
+            thumb_rect.max.x - 8.0,
+            thumb_rect.min.y + 8.0,
+            "DOWNLOADING",
+            ACCENT_CYAN_TINT,
+            ACCENT_CYAN,
+            ACCENT_CYAN_TEXT,
+        );
+    } else if imported_item.is_some() {
+        paint_overlay_pill_right(
+            ui.painter(),
+            thumb_rect.max.x - 8.0,
+            thumb_rect.min.y + 8.0,
+            "INSTALLED",
             ACCENT_CYAN_TINT,
             ACCENT_CYAN,
             ACCENT_CYAN_TEXT,
         );
     } else if is_cached {
-        paint_overlay_pill(
+        paint_overlay_pill_right(
             ui.painter(),
-            egui::pos2(thumb_rect.max.x - 62.0, thumb_rect.min.y + 8.0),
+            thumb_rect.max.x - 8.0,
+            thumb_rect.min.y + 8.0,
             "CACHED",
             ACCENT_CYAN_TINT,
             ACCENT_CYAN,
@@ -1087,60 +1151,91 @@ fn draw_community_card(
             egui::Label::new(RichText::new(subtitle).size(11.0).color(TEXT_MUTED)).truncate(),
         );
         ui.add_space(2.0);
-        let btn_label = if is_downloading {
-            "Downloading…"
-        } else if imported_item.is_some() {
-            "Open & Style"
-        } else if is_cached {
-            "Import & Apply"
+        if is_downloading {
+            let btn = egui::Button::new(
+                RichText::new("Downloading…")
+                    .size(11.5)
+                    .color(ACCENT_CYAN_TEXT),
+            )
+            .fill(ACCENT_CYAN_TINT)
+            .stroke(Stroke::new(1.0, ACCENT_CYAN))
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(ui.available_width(), 24.0));
+            let _ = ui.add_enabled(false, btn);
+        } else if let Some(lib_item) = imported_item {
+            let row_ws = split_row_widths(ui.available_width(), 2, 6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let apply_btn = egui::Button::new(
+                    RichText::new("Apply")
+                        .strong()
+                        .size(11.5)
+                        .color(CTA_TEXT),
+                )
+                .fill(CTA_FILL)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(row_ws[0], 24.0));
+                if ui
+                    .add(apply_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    action = CommunityGridAction::ApplyLocal(lib_item.id.clone());
+                }
+
+                let lib_btn = egui::Button::new(
+                    RichText::new("In Library")
+                        .size(11.5)
+                        .color(TEXT_PRIMARY),
+                )
+                .fill(BG_PANEL)
+                .stroke(Stroke::new(1.0, BORDER_HOVER))
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(row_ws[1], 24.0));
+                if ui
+                    .add(lib_btn)
+                    .on_hover_text("Open this wallpaper in your Library")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    action = CommunityGridAction::SelectLocal(lib_item.id.clone());
+                }
+            });
         } else {
-            "Download & Apply"
-        };
-        let btn_fill = if imported_item.is_some() {
-            BG_PANEL
-        } else {
-            ACCENT_CYAN_TINT
-        };
-        let btn = egui::Button::new(
-            RichText::new(btn_label)
-                .size(11.5)
-                .color(if imported_item.is_some() {
-                    TEXT_PRIMARY
-                } else {
-                    ACCENT_CYAN_TEXT
-                }),
-        )
-        .fill(btn_fill)
-        .stroke(Stroke::new(
-            1.0,
-            if imported_item.is_some() {
-                BORDER_HOVER
+            let btn_label = if is_cached {
+                "Import & Apply"
             } else {
-                ACCENT_CYAN
-            },
-        ))
-        .corner_radius(CornerRadius::same(6))
-        .min_size(egui::vec2(ui.available_width(), 24.0));
-        if ui
-            .add_enabled(!is_downloading, btn)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            if let Some(lib_item) = imported_item {
-                action = CommunityGridAction::SelectLocal(lib_item.id.clone());
-            } else if is_cached {
-                if let Some(cp) = cached_path.clone() {
-                    action = CommunityGridAction::ImportCached {
+                "Download & Apply"
+            };
+            let btn = egui::Button::new(
+                RichText::new(btn_label)
+                    .size(11.5)
+                    .color(ACCENT_CYAN_TEXT),
+            )
+            .fill(ACCENT_CYAN_TINT)
+            .stroke(Stroke::new(1.0, ACCENT_CYAN))
+            .corner_radius(CornerRadius::same(6))
+            .min_size(egui::vec2(ui.available_width(), 24.0));
+            if ui
+                .add(btn)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                if is_cached {
+                    if let Some(cp) = cached_path.clone() {
+                        action = CommunityGridAction::ImportCached {
+                            wallpaper: item.clone(),
+                            cached_path: cp,
+                            auto_apply: true,
+                        };
+                    }
+                } else {
+                    action = CommunityGridAction::Download {
                         wallpaper: item.clone(),
-                        cached_path: cp,
-                        auto_apply: true,
+                        goal: DownloadGoal::ImportAndApply,
                     };
                 }
-            } else {
-                action = CommunityGridAction::Download {
-                    wallpaper: item.clone(),
-                    goal: DownloadGoal::ImportAndApply,
-                };
             }
         }
     });
@@ -1170,10 +1265,15 @@ pub fn draw_community_inspector(
     library: &LibraryManager,
     texture_lookup: &mut dyn FnMut(&egui::Context, &Path) -> Option<egui::TextureId>,
 ) -> Option<CommunityInspectorAction> {
+    if community.selected_wallpaper.is_none() && !community.items.is_empty() {
+        community.selected_wallpaper = community.items.first().cloned();
+    }
+
     let mut action = None;
     let Some(item) = community.selected_wallpaper.clone() else {
         egui::Panel::right("community_inspector")
             .exact_size(350.0)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(BG_PANEL)
@@ -1181,11 +1281,12 @@ pub fn draw_community_inspector(
                     .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
             )
             .show(ui, |ui| {
+                ui.set_min_width(310.0);
                 draw_section_heading(ui, "COMMUNITY PACKS");
                 ui.add_space(10.0);
                 ui.label(
                     RichText::new(
-                        "Select any wallpaper card to preview details or click Download & Apply.",
+                        "Browse community wallpaper packs synced directly from GitHub.",
                     )
                     .size(13.0)
                     .color(TEXT_MUTED),
@@ -1193,7 +1294,7 @@ pub fn draw_community_inspector(
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(
-                        "Full wallpapers are downloaded only on demand and cached locally for offline use.",
+                        "Wallpapers download only on demand and cache locally for offline use.",
                     )
                     .size(12.0)
                     .color(TEXT_MUTED),
@@ -1234,6 +1335,7 @@ pub fn draw_community_inspector(
 
     egui::Panel::right("community_inspector")
         .exact_size(350.0)
+        .resizable(false)
         .frame(
             egui::Frame::new()
                 .fill(BG_PANEL)
@@ -1241,249 +1343,382 @@ pub fn draw_community_inspector(
                 .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(clean_display_title(&item.name))
-                            .strong()
-                            .size(16.0)
-                            .color(TEXT_PRIMARY),
-                    )
-                    .truncate(),
-                );
-            });
-            ui.add_space(8.0);
+            ui.set_min_width(310.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let display_title = clean_display_title(&item.name);
+                    let badge_label = match item.media_type {
+                        MediaType::Image => "IMG",
+                        MediaType::Video => "VID",
+                    };
+                    ui.horizontal(|ui| {
+                        let badge_reserve = 52.0;
+                        let title_w = (ui.available_width() - badge_reserve).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(title_w, 24.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&display_title)
+                                            .strong()
+                                            .size(16.0)
+                                            .color(TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&item.name);
+                            },
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            draw_pill_badge(
+                                ui,
+                                badge_label,
+                                BG_CARD,
+                                BORDER_SUBTLE,
+                                ACCENT_CYAN_TEXT,
+                                true,
+                            );
+                        });
+                    });
+                    ui.add_space(10.0);
 
-            let preview_w = ui.available_width();
-            let preview_h = (preview_w * 9.0 / 16.0).round();
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(preview_w, preview_h), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(10), BG_TRACK);
-
-            let preview_tex = imported_item
-                .and_then(|lib_item| texture_lookup(ctx, &lib_item.thumb_ascii_path))
-                .or_else(|| {
-                    if has_thumb {
-                        thumb_path.as_ref().and_then(|tp| texture_lookup(ctx, tp))
-                    } else {
-                        None
-                    }
-                });
-
-            if let Some(tex) = preview_tex {
-                let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                pui.add(
-                    egui::Image::new((tex, rect.size())).corner_radius(CornerRadius::same(10)),
-                );
-            } else {
-                let msg = if community.thumb_pending.contains(&wallpaper_key(&item)) {
-                    "Loading thumbnail preview…"
-                } else if item.media_type == MediaType::Video {
-                    "Click Preview below to download\n& extract frame 0"
-                } else {
-                    "On-Demand Remote Wallpaper\n(Click below to download & cache)"
-                };
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    msg,
-                    egui::FontId::proportional(12.5),
-                    TEXT_MUTED,
-                );
-            }
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(10),
-                Stroke::new(1.0, BORDER_SUBTLE),
-                egui::StrokeKind::Inside,
-            );
-
-            ui.add_space(12.0);
-            draw_section_heading(ui, "DETAILS");
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!(
-                    "Type: {}",
-                    if item.media_type == MediaType::Video {
-                        "Looping Video"
-                    } else {
-                        "Static Image"
-                    }
-                ))
-                .size(12.5)
-                .color(TEXT_PRIMARY),
-            );
-            ui.label(
-                RichText::new(format!("Size: {}", format_bytes(item.size_bytes)))
-                    .size(12.5)
-                    .color(TEXT_MUTED),
-            );
-            if let Some(p) = &pack {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    draw_pill_badge(
-                        ui,
-                        &format!("Curated by @{}", p.owner),
-                        ACCENT_CYAN_TINT,
-                        ACCENT_CYAN,
-                        ACCENT_CYAN_TEXT,
-                        false,
+                    let preview_w = ui.available_width().max(296.0);
+                    let preview_h = (preview_w * 9.0 / 16.0).round().max(168.0);
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(preview_w, preview_h),
+                        egui::Sense::hover(),
                     );
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("GitHub >").size(11.5).color(TEXT_PRIMARY),
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(UI_CARD_RADIUS), BG_TRACK);
+
+                    let preview_tex = imported_item
+                        .and_then(|lib_item| texture_lookup(ctx, &lib_item.thumb_ascii_path))
+                        .or_else(|| {
+                            if has_thumb {
+                                thumb_path.as_ref().and_then(|tp| texture_lookup(ctx, tp))
+                            } else {
+                                None
+                            }
+                        });
+
+                    if let Some(tex) = preview_tex {
+                        let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                        pui.add_sized(
+                            rect.size(),
+                            egui::Image::new((tex, rect.size()))
+                                .fit_to_exact_size(rect.size())
+                                .corner_radius(CornerRadius::same(UI_CARD_RADIUS)),
+                        );
+                    } else {
+                        let msg = if community.thumb_pending.contains(&wallpaper_key(&item)) {
+                            "Loading thumbnail preview…"
+                        } else if item.media_type == MediaType::Video {
+                            "Click Preview below to download\n& extract frame 0"
+                        } else {
+                            "On-Demand Remote Wallpaper\n(Click below to download & cache)"
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            msg,
+                            egui::FontId::proportional(12.5),
+                            TEXT_MUTED,
+                        );
+                    }
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(UI_CARD_RADIUS),
+                        Stroke::new(1.0, BORDER_SUBTLE),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    ui.add_space(12.0);
+                    draw_section_heading(ui, "DETAILS");
+                    ui.add_space(6.0);
+
+                    egui::Frame::new()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let type_str = if item.media_type == MediaType::Video {
+                                "Looping Video"
+                            } else {
+                                "Static Image"
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(type_str).size(12.0).color(TEXT_PRIMARY));
+                                ui.label(
+                                    RichText::new(format!("· {}", format_bytes(item.size_bytes)))
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                );
+                                if item.category != "Misc" {
+                                    ui.label(
+                                        RichText::new(format!("· {}", item.category))
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                    );
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            let (status_lbl, status_bg, status_border, status_fg) =
+                                if is_downloading {
+                                    (
+                                        "Downloading…",
+                                        ACCENT_CYAN_TINT,
+                                        ACCENT_CYAN,
+                                        ACCENT_CYAN_TEXT,
+                                    )
+                                } else if imported_item.is_some() {
+                                    (
+                                        "Installed in Library",
+                                        ACCENT_CYAN_TINT,
+                                        ACCENT_CYAN,
+                                        ACCENT_CYAN_TEXT,
+                                    )
+                                } else if is_cached {
+                                    (
+                                        "Cached Offline",
+                                        ACCENT_CYAN_TINT,
+                                        ACCENT_CYAN,
+                                        ACCENT_CYAN_TEXT,
+                                    )
+                                } else {
+                                    ("On-Demand Remote", BG_PANEL, BORDER_SUBTLE, TEXT_MUTED)
+                                };
+                            ui.horizontal(|ui| {
+                                draw_pill_badge(
+                                    ui,
+                                    status_lbl,
+                                    status_bg,
+                                    status_border,
+                                    status_fg,
+                                    false,
+                                );
+                                if let Some(p) = &pack {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("GitHub >")
+                                                            .size(11.5)
+                                                            .color(ACCENT_CYAN_TEXT),
+                                                    )
+                                                    .fill(BG_PANEL)
+                                                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                                                    .corner_radius(CornerRadius::same(6)),
+                                                )
+                                                .on_hover_text(&p.repo_url)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                action =
+                                                    Some(CommunityInspectorAction::OpenGithubUrl(
+                                                        p.repo_url.clone(),
+                                                    ));
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                            if let Some(p) = &pack {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!("Source: @{}", p.owner))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+
+                    if let Some((notice, is_err)) = &community.status_notice {
+                        ui.add_space(8.0);
+                        let (bg, border, fg) = if *is_err {
+                            (DANGER_RED_BG, DANGER_RED, Color32::from_rgb(252, 165, 165))
+                        } else {
+                            (ACCENT_CYAN_TINT, ACCENT_CYAN, ACCENT_CYAN_TEXT)
+                        };
+                        egui::Frame::new()
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0, border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(notice).small().color(fg));
+                            });
+                    }
+
+                    ui.add_space(14.0);
+                    let avail_w = ui.available_width();
+                    if let Some(lib_item) = imported_item {
+                        let apply_btn = egui::Button::new(
+                            RichText::new("Apply Now")
+                                .strong()
+                                .size(14.0)
+                                .color(CTA_TEXT),
+                        )
+                        .fill(CTA_FILL)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(avail_w, 40.0));
+                        if ui
+                            .add(apply_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            action = Some(CommunityInspectorAction::ApplyLocalItem(
+                                lib_item.id.clone(),
+                            ));
+                        }
+                        ui.add_space(8.0);
+                        let open_btn = egui::Button::new(
+                            RichText::new("Open in Library")
+                                .size(13.0)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(avail_w, 34.0));
+                        if ui
+                            .add(open_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            action = Some(CommunityInspectorAction::SelectLocalItem(
+                                lib_item.id.clone(),
+                            ));
+                        }
+                    } else if is_cached {
+                        if let Some(cp) = cached_path {
+                            let apply_btn = egui::Button::new(
+                                RichText::new("Import & Apply")
+                                    .strong()
+                                    .size(14.0)
+                                    .color(CTA_TEXT),
+                            )
+                            .fill(CTA_FILL)
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(egui::vec2(avail_w, 40.0));
+                            if ui
+                                .add(apply_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = Some(CommunityInspectorAction::ImportAndApplyCached {
+                                    wallpaper: item.clone(),
+                                    cached_path: cp.clone(),
+                                    auto_apply: true,
+                                });
+                            }
+                            ui.add_space(8.0);
+                            let imp_btn = egui::Button::new(
+                                RichText::new("Import to Library")
+                                    .size(13.0)
+                                    .color(TEXT_PRIMARY),
                             )
                             .fill(BG_CARD)
                             .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                            .corner_radius(CornerRadius::same(6)),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        action = Some(CommunityInspectorAction::OpenGithubUrl(p.repo_url.clone()));
-                    }
-                });
-            }
-
-            ui.add_space(16.0);
-            if let Some(lib_item) = imported_item {
-                let btn = egui::Button::new(
-                    RichText::new("Edit Style & Apply in Library")
-                        .strong()
-                        .size(13.5)
-                        .color(CTA_TEXT),
-                )
-                .fill(CTA_FILL)
-                .corner_radius(CornerRadius::same(8))
-                .min_size(egui::vec2(ui.available_width(), 40.0));
-                if ui
-                    .add(btn)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    action = Some(CommunityInspectorAction::SelectLocalItem(
-                        lib_item.id.clone(),
-                    ));
-                }
-            } else if is_cached {
-                if let Some(cp) = cached_path {
-                    let apply_btn = egui::Button::new(
-                        RichText::new("Import & Apply Wallpaper")
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(egui::vec2(avail_w, 34.0));
+                            if ui
+                                .add(imp_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = Some(CommunityInspectorAction::ImportAndApplyCached {
+                                    wallpaper: item,
+                                    cached_path: cp,
+                                    auto_apply: false,
+                                });
+                            }
+                        }
+                    } else {
+                        let apply_btn = egui::Button::new(
+                            RichText::new(if is_downloading {
+                                "Downloading…"
+                            } else {
+                                "Download & Apply"
+                            })
                             .strong()
-                            .size(13.5)
+                            .size(14.0)
                             .color(CTA_TEXT),
-                    )
-                    .fill(CTA_FILL)
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ui.available_width(), 40.0));
-                    if ui
-                        .add(apply_btn)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        action = Some(CommunityInspectorAction::ImportAndApplyCached {
-                            wallpaper: item.clone(),
-                            cached_path: cp.clone(),
-                            auto_apply: true,
-                        });
-                    }
-                    ui.add_space(8.0);
-                    let imp_btn = egui::Button::new(
-                        RichText::new("Import to Library")
+                        )
+                        .fill(CTA_FILL)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(avail_w, 40.0));
+                        if ui
+                            .add_enabled(!is_downloading, apply_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            action = Some(CommunityInspectorAction::Download {
+                                wallpaper: item.clone(),
+                                goal: DownloadGoal::ImportAndApply,
+                            });
+                        }
+
+                        ui.add_space(8.0);
+                        let dl_btn = egui::Button::new(
+                            RichText::new(if is_downloading {
+                                "Downloading to Library…"
+                            } else {
+                                "Download to Library"
+                            })
                             .size(13.0)
                             .color(TEXT_PRIMARY),
-                    )
-                    .fill(BG_CARD)
-                    .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ui.available_width(), 34.0));
-                    if ui
-                        .add(imp_btn)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        action = Some(CommunityInspectorAction::ImportAndApplyCached {
-                            wallpaper: item,
-                            cached_path: cp,
-                            auto_apply: false,
-                        });
-                    }
-                }
-            } else {
-                let apply_btn = egui::Button::new(
-                    RichText::new(if is_downloading {
-                        "Downloading…"
-                    } else {
-                        "Download & Apply Wallpaper"
-                    })
-                    .strong()
-                    .size(13.5)
-                    .color(CTA_TEXT),
-                )
-                .fill(CTA_FILL)
-                .corner_radius(CornerRadius::same(8))
-                .min_size(egui::vec2(ui.available_width(), 40.0));
-                if ui
-                    .add_enabled(!is_downloading, apply_btn)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    action = Some(CommunityInspectorAction::Download {
-                        wallpaper: item.clone(),
-                        goal: DownloadGoal::ImportAndApply,
-                    });
-                }
+                        )
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(avail_w, 34.0));
+                        if ui
+                            .add_enabled(!is_downloading, dl_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            action = Some(CommunityInspectorAction::Download {
+                                wallpaper: item.clone(),
+                                goal: DownloadGoal::ImportOnly,
+                            });
+                        }
 
-                ui.add_space(8.0);
-                let dl_btn = egui::Button::new(
-                    RichText::new("Download to Library")
-                        .size(13.0)
-                        .color(TEXT_PRIMARY),
-                )
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                .corner_radius(CornerRadius::same(8))
-                .min_size(egui::vec2(ui.available_width(), 34.0));
-                if ui
-                    .add_enabled(!is_downloading, dl_btn)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    action = Some(CommunityInspectorAction::Download {
-                        wallpaper: item.clone(),
-                        goal: DownloadGoal::ImportOnly,
-                    });
-                }
-
-                if item.media_type == MediaType::Video {
-                    ui.add_space(8.0);
-                    let prev_btn = egui::Button::new(
-                        RichText::new(if is_downloading {
-                            "Caching Video…"
-                        } else {
-                            "Preview Video Frame"
-                        })
-                        .size(13.0)
-                        .color(ACCENT_CYAN_TEXT),
-                    )
-                    .fill(ACCENT_CYAN_TINT)
-                    .stroke(Stroke::new(1.0, ACCENT_CYAN))
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ui.available_width(), 34.0));
-                    if ui
-                        .add_enabled(!is_downloading, prev_btn)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        action = Some(CommunityInspectorAction::Download {
-                            wallpaper: item,
-                            goal: DownloadGoal::PreviewOnly,
-                        });
+                        if item.media_type == MediaType::Video && !has_thumb {
+                            ui.add_space(8.0);
+                            let prev_btn = egui::Button::new(
+                                RichText::new(if is_downloading {
+                                    "Caching Video…"
+                                } else {
+                                    "Preview Video Frame"
+                                })
+                                .size(13.0)
+                                .color(ACCENT_CYAN_TEXT),
+                            )
+                            .fill(ACCENT_CYAN_TINT)
+                            .stroke(Stroke::new(1.0, ACCENT_CYAN))
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(egui::vec2(avail_w, 34.0));
+                            if ui
+                                .add_enabled(!is_downloading, prev_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                action = Some(CommunityInspectorAction::Download {
+                                    wallpaper: item,
+                                    goal: DownloadGoal::PreviewOnly,
+                                });
+                            }
+                        }
                     }
-                }
-            }
+                });
         });
 
     action

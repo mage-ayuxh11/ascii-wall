@@ -16,7 +16,11 @@ struct Uniforms {
     transition_type: u32,
     transition_progress: f32,
     prev_color_mode: u32,
-    _pad: f32,
+    symbol_style: u32,
+    use_custom_cell_size: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -68,11 +72,63 @@ fn bayer4(cell_idx: vec2<f32>) -> f32 {
     return (4.0 * b1 + b0 + 0.5) / 16.0;
 }
 
+fn effective_cell_size() -> vec2<f32> {
+    if u.use_custom_cell_size == 1u {
+        return vec2<f32>(clamp(u.cell_size.x, 2.0, 24.0), clamp(u.cell_size.y, 2.0, 32.0));
+    }
+    let w = clamp(u.cell_size.x, 4.0, 24.0);
+    let h = clamp(u.cell_size.y, 8.0, 32.0);
+    if u.symbol_style == 2u {
+        // Braille Dots: Fine 6x12, Normal 8x16, Large 10x20, Bold 12x24.
+        var sw = w * 1.5;
+        if w <= 4.0 {
+            sw = 6.0;
+        } else if w <= 6.0 {
+            sw = 6.0 + (w - 4.0) * 2.0;
+        } else if w <= 8.0 {
+            sw = 10.0 + (w - 6.0);
+        }
+        var sh = h * 1.5;
+        if h <= 8.0 {
+            sh = 12.0;
+        } else if h <= 12.0 {
+            sh = 12.0 + (h - 8.0) * 2.0;
+        } else if h <= 16.0 {
+            sh = 20.0 + (h - 12.0);
+        }
+        return vec2<f32>(round(sw), round(sh));
+    }
+    if u.symbol_style == 3u {
+        // Pixel Blocks: Fine 6x6, Normal 8x8, Large 10x10, Bold 14x14.
+        let b = max(w, h * 0.5);
+        let s = clamp(round(2.0 * b - 2.0), 6.0, 64.0);
+        return vec2<f32>(s, s);
+    }
+    return vec2<f32>(w, h);
+}
+
+fn sample_original_cover(use_prev: bool, media_res: vec2<f32>, frag_uv: vec2<f32>, uv_offset: vec2<f32>) -> vec3<f32> {
+    let screen_aspect = u.resolution.x / max(u.resolution.y, 1.0);
+    let media_aspect = media_res.x / max(media_res.y, 1.0);
+    let uv_scale = select(
+        vec2<f32>(screen_aspect / media_aspect, 1.0),
+        vec2<f32>(1.0, media_aspect / screen_aspect),
+        screen_aspect > media_aspect,
+    );
+    let uv = clamp((frag_uv - vec2<f32>(0.5)) * uv_scale + vec2<f32>(0.5) + uv_offset, vec2<f32>(0.0), vec2<f32>(1.0));
+    let lin = select(
+        textureSampleLevel(media_tex, tex_sampler, uv, 0.0).rgb,
+        textureSampleLevel(prev_tex, tex_sampler, uv, 0.0).rgb,
+        use_prev,
+    );
+    return select(linear_to_srgb(lin), lin, u.target_is_srgb == 1u);
+}
+
 fn encode_target(srgb: vec3<f32>) -> vec3<f32> {
     return select(srgb, srgb_to_linear_approx(srgb), u.target_is_srgb == 1u);
 }
 
-fn compute_cover_uv(screen_uv: vec2<f32>, media_res: vec2<f32>) -> vec4<f32> {
+fn compute_cover_uv(screen_uv: vec2<f32>, media_res: vec2<f32>, eff_cell: vec2<f32>) -> vec4<f32> {
     let screen_aspect = u.resolution.x / max(u.resolution.y, 1.0);
     let media_aspect = media_res.x / max(media_res.y, 1.0);
     let uv_scale = select(
@@ -81,7 +137,7 @@ fn compute_cover_uv(screen_uv: vec2<f32>, media_res: vec2<f32>) -> vec4<f32> {
         screen_aspect > media_aspect,
     );
     let cell_uv = clamp((screen_uv - vec2<f32>(0.5)) * uv_scale + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
-    let step_uv = (u.cell_size / u.resolution) * uv_scale;
+    let step_uv = (eff_cell / u.resolution) * uv_scale;
     return vec4<f32>(cell_uv, step_uv);
 }
 
@@ -121,8 +177,9 @@ fn eval_cell(
     screen_uv: vec2<f32>,
     uv_offset: vec2<f32>,
     mode: u32,
+    eff_cell: vec2<f32>,
 ) -> CellEval {
-    let mapped = compute_cover_uv(screen_uv, media_res);
+    let mapped = compute_cover_uv(screen_uv, media_res, eff_cell);
     let cell_uv = clamp(mapped.xy + uv_offset, vec2<f32>(0.0), vec2<f32>(1.0));
     let step_uv = mapped.zw;
 
@@ -130,13 +187,13 @@ fn eval_cell(
     let avg_srgb = linear_to_srgb(avg_lin);
     let raw_luma = srgb_luma(avg_srgb);
 
-    // Fast 4-tap cross gradient (N/S/E/W); skip entirely when edge overrides are disabled.
+    // Fast 4-tap cross gradient (N/S/E/W); only apply ASCII edge glyphs in Classic ASCII mode.
     var gx = 0.0;
     var gy = 0.0;
     var edge_mag = 0.0;
     var is_edge = false;
 
-    if u.edge_threshold < 0.99 {
+    if u.edge_threshold < 0.99 && u.symbol_style == 0u {
         let l_n = sample_tex_luma(use_prev, cell_uv + vec2<f32>(0.0, -step_uv.y));
         let l_s = sample_tex_luma(use_prev, cell_uv + vec2<f32>(0.0,  step_uv.y));
         let l_w = sample_tex_luma(use_prev, cell_uv + vec2(-step_uv.x, 0.0));
@@ -149,17 +206,20 @@ fn eval_cell(
         let min_n = min(min(l_n, l_s), min(l_w, l_e));
         let max_n = max(max(l_n, l_s), max(l_w, l_e));
         let local_span = max_n - min_n;
-        is_edge = edge_mag >= u.edge_threshold
-            && local_span > (u.edge_threshold * 0.85)
-            && (raw_luma < 0.80 || edge_mag > max(u.edge_threshold * 1.45, 0.52));
+        // Require strong contrast boundaries so subtle facial/artwork tones remain clean at 4x8.
+        is_edge = edge_mag >= max(u.edge_threshold * 1.18, 0.34)
+            && local_span > max(u.edge_threshold * 1.05, 0.28)
+            && (raw_luma < 0.72 || edge_mag > 0.58);
     }
 
     if raw_luma < u.dark_floor && !is_edge {
         return CellEval(0.0, u.bg_color.rgb, u.bg_color.rgb, raw_luma, 1.0);
     }
 
-    let lifted_luma = pow(clamp(raw_luma, 0.0, 1.0), 0.86);
-    let luma = clamp((lifted_luma - 0.5) * u.contrast + 0.5, 0.0, 0.9999);
+    let gamma_exp = select(0.90, 0.84, u.symbol_style == 3u);
+    let contrast_boost = select(1.0, 1.10, u.symbol_style == 3u);
+    let lifted_luma = pow(clamp(raw_luma, 0.0, 1.0), gamma_exp);
+    let luma = clamp((lifted_luma - 0.5) * (u.contrast * contrast_boost) + 0.5, 0.0, 0.9999);
     let ramp_slot = floor(luma * u.glyph_count);
 
     let abs_angle = abs(atan2(gy, gx));
@@ -170,7 +230,7 @@ fn eval_cell(
     let glyph_slot = select(ramp_slot, u.glyph_count + edge_offset, is_edge);
 
     let avg_col_for_target = select(avg_srgb, avg_lin, u.target_is_srgb == 1u);
-    let tinted_gain = select(max(luma, 0.15), max(luma, edge_mag), is_edge);
+    let tinted_gain = select(max(luma, 0.12), max(luma, edge_mag), is_edge);
     let tinted_fg = u.tint_color.rgb * select(tinted_gain, pow(tinted_gain, 2.2), u.target_is_srgb == 1u);
     let fg_rgb = select(tinted_fg, avg_col_for_target, mode == 0u);
 
@@ -190,26 +250,128 @@ fn sample_glyph_mask(glyph_slot: f32, local_uv: vec2<f32>) -> f32 {
     let clamped_v = clamp(local_uv.y, 0.0, 1.0);
     let atlas_u = (glyph_slot + clamped_u) / total_glyphs;
     let raw_mask = textureSampleLevel(glyph_atlas, tex_sampler, vec2<f32>(atlas_u, clamped_v), 0.0).r;
-    let small_cell_mask = pow(clamp(raw_mask * 1.18, 0.0, 1.0), 0.72);
-    return select(raw_mask, small_cell_mask, u.cell_size.x <= 6.5);
+    let small_cell_mask = pow(clamp(raw_mask * 1.22, 0.0, 1.0), 0.76);
+    return select(raw_mask, small_cell_mask, effective_cell_size().x <= 6.5);
+}
+
+fn sample_pixel_block_mask(glyph_slot: f32, local_uv: vec2<f32>) -> f32 {
+    let level = i32(clamp(floor(glyph_slot + 0.5), 0.0, 4.0));
+    if level <= 0 {
+        return 0.08;
+    }
+    if level >= 4 {
+        return 1.0;
+    }
+    // Crisp 2x2 Bayer sub-block shading matching '░▒▓█' with vibrant shadow floor on bright blocks.
+    let bx = i32(floor(clamp(local_uv.x, 0.0, 0.9999) * 2.0));
+    let by = i32(floor(clamp(local_uv.y, 0.0, 0.9999) * 2.0));
+    if level == 1 {
+        return select(0.15, 1.0, bx == 0 && by == 0);
+    }
+    if level == 2 {
+        return select(0.32, 1.0, ((bx + by) & 1) == 0);
+    }
+    return select(0.45, 1.0, !(bx == 1 && by == 1));
+}
+
+fn braille_2x4_threshold(col: f32, row: f32) -> f32 {
+    let idx = i32(row) * 2 + i32(col);
+    if idx == 0 { return 0.12; }
+    if idx == 1 { return 0.52; }
+    if idx == 2 { return 0.72; }
+    if idx == 3 { return 0.32; }
+    if idx == 4 { return 0.22; }
+    if idx == 5 { return 0.62; }
+    if idx == 6 { return 0.82; }
+    return 0.42;
+}
+
+fn sample_braille_mask(
+    use_prev: bool,
+    media_res: vec2<f32>,
+    screen_uv: vec2<f32>,
+    uv_offset: vec2<f32>,
+    local_uv: vec2<f32>,
+    scramble: bool,
+    cell_idx: vec2<f32>,
+    p: f32,
+    eff_cell: vec2<f32>,
+) -> f32 {
+    let col = floor(clamp(local_uv.x, 0.0, 0.9999) * 2.0);
+    let row = floor(clamp(local_uv.y, 0.0, 0.9999) * 4.0);
+    var dot_on = false;
+    if scramble {
+        let tick = floor(p * 36.0);
+        dot_on = hash21(cell_idx * 3.1 + vec2<f32>(col + tick, row + tick * 1.37)) > 0.45;
+    } else {
+        let mapped = compute_cover_uv(screen_uv, media_res, eff_cell);
+        let cell_uv = clamp(mapped.xy + uv_offset, vec2<f32>(0.0), vec2<f32>(1.0));
+        let sub_off = (vec2<f32>(col + 0.5, row + 0.5) / vec2<f32>(2.0, 4.0) - vec2<f32>(0.5)) * mapped.zw;
+        let sub_luma = sample_tex_luma(use_prev, cell_uv + sub_off);
+        let lifted = pow(clamp(sub_luma, 0.0, 1.0), 0.88);
+        let adj = clamp((lifted - 0.5) * u.contrast + 0.5, 0.0, 1.0);
+        let dither = (bayer4(cell_idx) - 0.5) * 0.08;
+        dot_on = sub_luma >= u.dark_floor && adj > clamp(braille_2x4_threshold(col, row) + dither, 0.05, 0.92);
+    }
+    let sub_local = fract(clamp(local_uv, vec2<f32>(0.0), vec2<f32>(0.9999)) * vec2<f32>(2.0, 4.0)) - vec2<f32>(0.5);
+    let dist = length(sub_local);
+    let dot_shape = 1.0 - smoothstep(0.22, 0.33, dist);
+    return select(0.0, dot_shape, dot_on);
+}
+
+fn eval_style_mask(
+    use_prev: bool,
+    media_res: vec2<f32>,
+    screen_uv: vec2<f32>,
+    uv_offset: vec2<f32>,
+    glyph_slot: f32,
+    local_uv: vec2<f32>,
+    scramble: bool,
+    cell_idx: vec2<f32>,
+    p: f32,
+    eff_cell: vec2<f32>,
+) -> f32 {
+    if u.symbol_style == 2u {
+        return sample_braille_mask(use_prev, media_res, screen_uv, uv_offset, local_uv, scramble, cell_idx, p, eff_cell);
+    }
+    if u.symbol_style == 3u {
+        return sample_pixel_block_mask(glyph_slot, local_uv);
+    }
+    return sample_glyph_mask(glyph_slot, local_uv);
 }
 
 @fragment
 fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
-    let cell_idx = floor(frag_coord.xy / u.cell_size);
-    let grid_dims = max(floor(u.resolution / u.cell_size), vec2<f32>(1.0));
-    let screen_uv = (cell_idx + vec2<f32>(0.5, 0.5)) * u.cell_size / u.resolution;
-    let local_uv = fract(frag_coord.xy / u.cell_size);
+    let eff_cell = effective_cell_size();
+    let frag_uv = frag_coord.xy / max(u.resolution, vec2<f32>(1.0));
+    let cell_idx = floor(frag_coord.xy / eff_cell);
+    let grid_dims = max(floor(u.resolution / eff_cell), vec2<f32>(1.0));
+    let screen_uv = (cell_idx + vec2<f32>(0.5, 0.5)) * eff_cell / u.resolution;
+    let local_uv = fract(frag_coord.xy / eff_cell);
     let scanline = 1.0 - u.scanline_strength * (0.5 + 0.5 * sin(frag_coord.y * 3.14159));
 
     // Fast path when idle or transition is None: sample only incoming media_tex.
     let p = clamp(u.transition_progress, 0.0, 1.0);
     if u.transition_type == 0u || p >= 0.999 {
-        let next_c = eval_cell(false, u.media_resolution, screen_uv, vec2<f32>(0.0), u.color_mode);
-        if next_c.is_blank > 0.5 {
+        if u.symbol_style == 4u {
+            return vec4<f32>(sample_original_cover(false, u.media_resolution, frag_uv, vec2<f32>(0.0)), 1.0);
+        }
+        let next_c = eval_cell(false, u.media_resolution, screen_uv, vec2<f32>(0.0), u.color_mode, eff_cell);
+        if next_c.is_blank > 0.5 && u.symbol_style != 2u {
             return vec4<f32>(u.bg_color.rgb * scanline, 1.0);
         }
-        let mask = sample_glyph_mask(next_c.glyph_slot, local_uv);
+        let mask = eval_style_mask(
+            false,
+            u.media_resolution,
+            screen_uv,
+            vec2<f32>(0.0),
+            next_c.glyph_slot,
+            local_uv,
+            false,
+            cell_idx,
+            p,
+            eff_cell,
+        );
         return vec4<f32>(mix(next_c.cell_bg, next_c.fg_rgb, mask) * scanline, 1.0);
     }
 
@@ -236,7 +398,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         let ring_center = front - ring * 0.5;
         let rip = exp(-pow((dist - ring_center) / 0.045, 2.0)) * sin(p * 3.14159265);
         let radial_dir = normalize(screen_uv - vec2<f32>(0.5) + vec2<f32>(0.0001));
-        let off = radial_dir * (u.cell_size.x / max(u.resolution.x, 1.0)) * 1.4 * rip;
+        let off = radial_dir * (eff_cell.x / max(u.resolution.x, 1.0)) * 1.4 * rip;
         next_uv_off = off;
         prev_uv_off = -off * 0.6;
     } else if u.transition_type == 5u {
@@ -263,8 +425,8 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    let next_c = eval_cell(false, u.media_resolution, screen_uv, next_uv_off, u.color_mode);
-    let prev_c = eval_cell(true, u.prev_media_resolution, screen_uv, prev_uv_off, u.prev_color_mode);
+    let next_c = eval_cell(false, u.media_resolution, screen_uv, next_uv_off, u.color_mode, eff_cell);
+    let prev_c = eval_cell(true, u.prev_media_resolution, screen_uv, prev_uv_off, u.prev_color_mode, eff_cell);
 
     var use_next = 0.0;
     var frontier_glow = 0.0;
@@ -432,7 +594,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         // 8: Diagonal Curtain - 4-cell scramble seam + dark contrast trough ahead.
         let ep = p * p * (3.0 - 2.0 * p);
         let diag = screen_uv.x * 0.65 + screen_uv.y * 0.35;
-        let seam_w = max((u.cell_size.x / max(u.resolution.x, 1.0)) * 4.0, 0.045);
+        let seam_w = max((eff_cell.x / max(u.resolution.x, 1.0)) * 4.0, 0.045);
         let trough_w = seam_w * 0.7;
         let front = ep * (1.0 + seam_w + trough_w) - trough_w;
         if diag <= front - seam_w {
@@ -495,6 +657,12 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(accent_col * blink * scanline, 1.0);
     }
 
+    if use_next > 0.5 && u.symbol_style == 4u {
+        let next_orig = sample_original_cover(false, u.media_resolution, frag_uv, next_uv_off);
+        let frontier_tint = select(frontier_glow * 0.85, clamp(frontier_glow + 0.35, 0.0, 1.0), scramble_glyph);
+        return vec4<f32>(mix(next_orig * trough_dim, accent_col, frontier_tint), 1.0);
+    }
+
     var chosen = prev_c;
     if use_next > 0.5 {
         chosen = next_c;
@@ -522,7 +690,18 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(bg * scanline, 1.0);
     }
 
-    let mask = sample_glyph_mask(slot, glyph_uv);
+    let mask = eval_style_mask(
+        use_next > 0.5,
+        select(u.prev_media_resolution, u.media_resolution, use_next > 0.5),
+        screen_uv,
+        select(prev_uv_off, next_uv_off, use_next > 0.5),
+        slot,
+        glyph_uv,
+        scramble_glyph,
+        cell_idx,
+        p,
+        eff_cell,
+    );
     let final_rgb = mix(bg, fg, mask) * scanline;
     return vec4<f32>(final_rgb, 1.0);
 }

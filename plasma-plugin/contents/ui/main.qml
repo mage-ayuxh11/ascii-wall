@@ -44,13 +44,27 @@ WallpaperItem {
     readonly property bool prevIsImage: prevDisplayUrl.length > 0
         && !/\.(mp4|mkv|webm|mov|avi|m4v)(\?.*)?$/i.test(prevDisplayUrl)
 
+    readonly property string symbolStyle: (root.configuration.SymbolStyle || "classic").trim().toLowerCase()
+    readonly property bool isOriginal: symbolStyle === "original"
+    readonly property real symbolStyleFloat: {
+        if (symbolStyle === "braille") return 2.0
+        if (symbolStyle === "blocks") return 3.0
+        if (symbolStyle === "original") return 4.0
+        return 0.0
+    }
     readonly property string activeCharset: {
         const raw = root.configuration.Charset || ""
         if (raw.length === 0 || raw === ".',:;clodxkO0KXN%@")
             return " .',:;clodxkO0KXN%@"
         return raw
     }
-    readonly property bool useCustomAtlas: activeCharset !== " .',:;clodxkO0KXN%@"
+    readonly property int effectiveGlyphCount: {
+        if (symbolStyle === "braille") return 9
+        if (symbolStyle === "blocks") return 5
+        return Math.max(1, activeCharset.length)
+    }
+    readonly property bool useCustomAtlas: (symbolStyle === "blocks")
+        || (activeCharset !== " .',:;clodxkO0KXN%@")
     readonly property int colorModeInt: root.configuration.ColorMode
     readonly property int transitionNonce: root.configuration.TransitionNonce || 0
     readonly property bool pauseWhenCovered: root.configuration.PauseWhenCovered !== undefined
@@ -59,6 +73,7 @@ WallpaperItem {
     readonly property bool autoEcoOnBattery: root.configuration.AutoEcoOnBattery !== undefined
         ? Boolean(root.configuration.AutoEcoOnBattery)
         : true
+    readonly property bool manualPaused: Boolean(root.configuration.ManualPaused)
     readonly property string performanceMode: (root.configuration.PerformanceMode || "balanced").trim().toLowerCase()
     readonly property int configuredFpsCap: root.configuration.VideoFpsCap || 0
     readonly property int effectiveFps: {
@@ -74,10 +89,45 @@ WallpaperItem {
         ? 1.0
         : root.configuration.EdgeThreshold
 
-    readonly property int cellW: Math.max(3, root.configuration.CellWidth || 4)
-    readonly property int cellH: Math.max(6, root.configuration.CellHeight || 8)
-    readonly property int gridCols: Math.max(16, Math.ceil(Math.max(1, root.width) / cellW))
-    readonly property int gridRows: Math.max(16, Math.ceil(Math.max(1, root.height) / cellH))
+    readonly property int cellW: Math.min(24, Math.max(2, root.configuration.CellWidth || 4))
+    readonly property int cellH: Math.min(32, Math.max(2, root.configuration.CellHeight || 8))
+    readonly property bool useCustomCellSize: Boolean(root.configuration.UseCustomCellSize)
+    readonly property int effectiveCellW: {
+        const w = Math.max(4, cellW)
+        if (useCustomCellSize) {
+            return cellW
+        }
+        if (symbolStyle === "braille") {
+            if (w <= 4) return 6
+            if (w <= 6) return Math.round(6 + (w - 4) * 2)
+            if (w <= 8) return Math.round(10 + (w - 6))
+            return Math.round(w * 1.5)
+        }
+        if (symbolStyle === "blocks") {
+            const b = Math.max(w, Math.max(8, cellH) * 0.5)
+            return Math.min(64, Math.max(6, Math.round(2 * b - 2)))
+        }
+        return w
+    }
+    readonly property int effectiveCellH: {
+        const h = Math.max(8, cellH)
+        if (useCustomCellSize) {
+            return cellH
+        }
+        if (symbolStyle === "braille") {
+            if (h <= 8) return 12
+            if (h <= 12) return Math.round(12 + (h - 8) * 2)
+            if (h <= 16) return Math.round(20 + (h - 12))
+            return Math.round(h * 1.5)
+        }
+        if (symbolStyle === "blocks") {
+            return effectiveCellW
+        }
+        return h
+    }
+    readonly property int gridCols: Math.max(16, Math.ceil(Math.max(1, root.width) / effectiveCellW))
+    readonly property int gridRows: Math.max(16, Math.ceil(Math.max(1, root.height) / effectiveCellH))
+    readonly property bool nativePassThrough: root.isOriginal && !root.transitionActive
 
     function computeGridTexSize(mediaW, mediaH, cols, rows) {
         const sw = Math.max(1, root.width)
@@ -139,7 +189,7 @@ Item {
     }
     function evaluate() {
         const ac = pmSource.data["AC Adapter"]
-        const plugged = ac && ac["Plugged in"] !== undefined ? Boolean(ac["Plugged in"]) : true
+        const plugged = ac && ac["Plugged in"] !== undefined ? (ac["Plugged in"] !== false) : true
         const pd = pmSource.data["PowerDevil"]
         const profile = pd && pd["Current Profile"] ? String(pd["Current Profile"]).toLowerCase() : ""
         pwatch.onBattery = (!plugged) || (profile === "power-saver")
@@ -221,6 +271,12 @@ Item {
     onShouldPauseForCoverChanged: syncVideoPlayback()
     onShouldPauseForEcoChanged: syncVideoPlayback()
     onAutoEcoOnBatteryChanged: syncVideoPlayback()
+    onManualPausedChanged: syncVideoPlayback()
+    onSymbolStyleChanged: {
+        customAtlasCanvas.requestPaint()
+        customAtlasTex.scheduleUpdate()
+        Qt.callLater(refreshStaticSnapshot)
+    }
 
     // Transition engine state.
     property bool initialized: false
@@ -248,11 +304,13 @@ Item {
             mediaPlayer.position = 0
             return
         }
-        if (shouldPauseForCover || shouldPauseForEco) {
+        if (shouldPauseForCover || shouldPauseForEco || manualPaused) {
             mediaPlayer.pause()
+            refreshStaticSnapshot()
             return
         }
         mediaPlayer.play()
+        Qt.callLater(refreshStaticSnapshot)
     }
 
     function refreshStaticSnapshot() {
@@ -349,15 +407,17 @@ Item {
     }
 
     // Paces steady video FBO updates to effectiveFps (24/30/60) without over-shading above cap.
-    // Completely stopped on static wallpapers, paused/covered desktops, and during full-rate transitions.
+    // Completely stopped on static wallpapers, paused/covered desktops, native Original passthrough, and transitions.
     Timer {
         id: videoTickTimer
         interval: Math.max(16, Math.round(1000 / Math.max(1, root.effectiveFps)))
         repeat: true
         running: !root.transitionActive
+            && !root.isOriginal
             && root.isVideo
             && !root.shouldPauseForCover
             && !root.shouldPauseForEco
+            && !root.manualPaused
             && root.inputUrl.length > 0
         onTriggered: sourceTex.scheduleUpdate()
     }
@@ -367,19 +427,23 @@ Item {
         color: root.effectiveBgColor
     }
 
-    // Native-resolution media host rendered offscreen into ShaderEffectSource.
+    // Native-resolution media host: displayed directly at 1:1 desktop resolution in Original idle mode,
+    // and captured offscreen into ShaderEffectSource during ASCII rendering and transitions.
     Item {
         id: mediaContainer
+        x: 0
+        y: 0
         visible: true
-        opacity: 0.001
+        opacity: root.nativePassThrough ? 1.0 : 0.001
         readonly property bool showPosterForVideo: root.isVideo
             && root.posterUrl.length > 0
             && (root.transitionActive
                 || !mediaPlayer.hasVideo
-                || mediaPlayer.playbackState !== MediaPlayer.PlayingState
-                || mediaPlayer.position < 30)
+                || (mediaPlayer.position < 30 && mediaPlayer.playbackState !== MediaPlayer.PlayingState))
 
         width: {
+            if (root.nativePassThrough)
+                return Math.max(1, root.width)
             if (root.isVideo) {
                 if (!showPosterForVideo && mediaVideoOutput.sourceRect.width > 0)
                     return mediaVideoOutput.sourceRect.width
@@ -390,6 +454,8 @@ Item {
             return Math.max(1, staticImage.implicitWidth > 0 ? staticImage.implicitWidth : root.width)
         }
         height: {
+            if (root.nativePassThrough)
+                return Math.max(1, root.height)
             if (root.isVideo) {
                 if (!showPosterForVideo && mediaVideoOutput.sourceRect.height > 0)
                     return mediaVideoOutput.sourceRect.height
@@ -408,7 +474,7 @@ Item {
             asynchronous: true
             cache: false
             smooth: true
-            fillMode: Image.Stretch
+            fillMode: root.nativePassThrough ? Image.PreserveAspectCrop : Image.Stretch
             onStatusChanged: {
                 if (status === Image.Ready) {
                     Qt.callLater(root.refreshStaticSnapshot)
@@ -427,16 +493,27 @@ Item {
             loops: MediaPlayer.Infinite
             videoOutput: mediaVideoOutput
             onSourceChanged: root.syncVideoPlayback()
+            onMediaStatusChanged: {
+                if (mediaStatus === MediaPlayer.LoadedMedia || mediaStatus === MediaPlayer.BufferedMedia) {
+                    root.syncVideoPlayback()
+                }
+            }
+            onHasVideoChanged: root.syncVideoPlayback()
+            onPlaybackStateChanged: {
+                if (playbackState === MediaPlayer.PlayingState) {
+                    Qt.callLater(root.refreshStaticSnapshot)
+                }
+            }
         }
 
         VideoOutput {
             id: mediaVideoOutput
             anchors.fill: parent
             visible: root.isVideo && root.inputUrl.length > 0
-            fillMode: VideoOutput.Stretch
+            fillMode: root.nativePassThrough ? VideoOutput.PreserveAspectCrop : VideoOutput.Stretch
         }
 
-        // Crisp frame-0 poster overlay while videos hold at position 0 during transition.
+        // Crisp frame-0 poster overlay while videos hold at position 0 during transition or initial Eco freeze.
         Image {
             id: videoPosterImage
             anchors.fill: parent
@@ -445,7 +522,7 @@ Item {
             asynchronous: true
             cache: false
             smooth: true
-            fillMode: Image.Stretch
+            fillMode: root.nativePassThrough ? Image.PreserveAspectCrop : Image.Stretch
             onStatusChanged: {
                 if (status === Image.Ready) {
                     Qt.callLater(root.refreshStaticSnapshot)
@@ -459,13 +536,20 @@ Item {
         }
     }
 
-    // Downsample offscreen FBO to cell-grid resolution (cuts FBO bandwidth 10x-50x).
-    // Live ONLY during transitions; steady video is paced by videoTickTimer and static images run 0 timers.
+    // Downsample offscreen FBO to cell-grid resolution for ASCII, or keep full screen resolution for Original transitions.
+    // Live ONLY during transitions; Original idle bypasses sourceTex completely.
     ShaderEffectSource {
         id: sourceTex
         sourceItem: mediaContainer
-        textureSize: root.computeGridTexSize(mediaContainer.width, mediaContainer.height, root.gridCols, root.gridRows)
-        hideSource: true
+        textureSize: root.isOriginal
+            ? Qt.size(Math.min(Math.max(16, root.width), 3840), Math.min(Math.max(16, root.height), 2160))
+            : root.computeGridTexSize(
+                mediaContainer.width,
+                mediaContainer.height,
+                root.symbolStyle === "braille" ? root.gridCols * 4 : root.gridCols,
+                root.symbolStyle === "braille" ? root.gridRows * 8 : root.gridRows
+            )
+        hideSource: !root.nativePassThrough
         live: root.transitionActive
         smooth: true
         recursive: false
@@ -499,7 +583,12 @@ Item {
     ShaderEffectSource {
         id: prevSourceTex
         sourceItem: prevContainer
-        textureSize: root.computeGridTexSize(prevContainer.width, prevContainer.height, root.gridCols, root.gridRows)
+        textureSize: root.computeGridTexSize(
+            prevContainer.width,
+            prevContainer.height,
+            root.symbolStyle === "braille" ? root.gridCols * 4 : root.gridCols,
+            root.symbolStyle === "braille" ? root.gridRows * 8 : root.gridRows
+        )
         hideSource: true
         live: root.transitionActive
         smooth: true
@@ -514,26 +603,61 @@ Item {
         smooth: true
     }
 
-    // Dynamic fallback atlas when the user customizes Charset in desktop settings.
+    // Dynamic procedural/custom atlas when using Pixel Blocks or custom Charset.
     Canvas {
         id: customAtlasCanvas
         visible: false
         readonly property int slotW: 16
         readonly property int slotH: 32
         readonly property string fullChars: root.activeCharset + "|-/\\"
-        width: Math.max(1, fullChars.length * slotW)
+        readonly property int totalSlots: root.effectiveGlyphCount + 4
+        width: Math.max(1, totalSlots * slotW)
         height: slotH
         onFullCharsChanged: requestPaint()
+        onTotalSlotsChanged: requestPaint()
+        onPainted: customAtlasTex.scheduleUpdate()
         onPaint: {
             const ctx = getContext("2d")
             ctx.fillStyle = "#000000"
             ctx.fillRect(0, 0, width, height)
             ctx.fillStyle = "#ffffff"
-            ctx.font = "22px monospace"
-            ctx.textAlign = "center"
-            ctx.textBaseline = "middle"
-            for (let i = 0; i < fullChars.length; i++) {
-                ctx.fillText(fullChars[i], i * slotW + slotW * 0.5, height * 0.54)
+
+            if (root.symbolStyle === "blocks") {
+                const bayer = [
+                    [0,8,2,10],
+                    [12,4,14,6],
+                    [3,11,1,9],
+                    [15,7,13,5]
+                ]
+                const thresholds = [0, 4, 8, 12, 16]
+                for (let lvl = 0; lvl < 5; lvl++) {
+                    const th = thresholds[lvl]
+                    if (th === 0) continue
+                    const ox = lvl * slotW
+                    for (let y = 0; y < slotH; y += 2) {
+                        const by = (y >> 1) & 3
+                        for (let x = 0; x < slotW; x += 2) {
+                            const bx = (x >> 1) & 3
+                            if (bayer[by][bx] < th) {
+                                ctx.fillRect(ox + x, y, 2, 2)
+                            }
+                        }
+                    }
+                }
+                ctx.font = "22px monospace"
+                ctx.textAlign = "center"
+                ctx.textBaseline = "middle"
+                const edges = "|-/\\"
+                for (let e = 0; e < 4; e++) {
+                    ctx.fillText(edges[e], (5 + e) * slotW + slotW * 0.5, height * 0.54)
+                }
+            } else {
+                ctx.font = "22px monospace"
+                ctx.textAlign = "center"
+                ctx.textBaseline = "middle"
+                for (let i = 0; i < fullChars.length; i++) {
+                    ctx.fillText(fullChars[i], i * slotW + slotW * 0.5, height * 0.54)
+                }
             }
         }
     }
@@ -543,13 +667,13 @@ Item {
         sourceItem: customAtlasCanvas
         hideSource: true
         live: root.useCustomAtlas
-        smooth: true
+        smooth: root.symbolStyle === "classic"
     }
 
     ShaderEffect {
         id: asciiShader
         anchors.fill: parent
-        visible: root.inputUrl.length > 0
+        visible: root.inputUrl.length > 0 && !root.nativePassThrough
         fragmentShader: Qt.resolvedUrl("../shaders/ascii.frag.qsb")
 
         readonly property variant uSourceTex: sourceTex
@@ -557,15 +681,13 @@ Item {
         readonly property variant uPrevTex: prevSourceTex
 
         readonly property vector2d uResolution: Qt.vector2d(Math.max(1, width), Math.max(1, height))
-        readonly property vector2d uCellSize: Qt.vector2d(
-            Math.max(2, root.configuration.CellWidth),
-            Math.max(4, root.configuration.CellHeight)
-        )
+        readonly property vector2d uCellSize: Qt.vector2d(root.cellW, root.cellH)
+        readonly property real uUseCustomCellSize: root.useCustomCellSize ? 1.0 : 0.0
         readonly property vector2d uMediaResolution: Qt.vector2d(
             Math.max(1, mediaContainer.width),
             Math.max(1, mediaContainer.height)
         )
-        readonly property real uGlyphCount: Math.max(1, root.activeCharset.length)
+        readonly property real uGlyphCount: root.effectiveGlyphCount
         readonly property real uAtlasSlotWidth: root.useCustomAtlas ? customAtlasCanvas.slotW : 16.0
         readonly property real uContrast: root.configuration.Contrast
         readonly property real uColorMode: root.colorModeInt
@@ -582,5 +704,6 @@ Item {
         readonly property real uTransitionType: root.transitionActive ? root.activeTransitionId : 0.0
         readonly property real uTransitionProgress: root.transitionProgress
         readonly property real uPrevColorMode: root.prevColorModeInt
+        readonly property real uSymbolStyle: root.symbolStyleFloat
     }
 }

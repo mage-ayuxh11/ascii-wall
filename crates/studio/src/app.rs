@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use core_render::{
-    detect_power_state, CellSize, ColorMode, PerformanceMode, PowerState, RgbaFrame, StylePreset,
+    CellSize, ColorMode, PerformanceMode, RgbaFrame, StylePreset, SymbolStyle,
     TransitionPreviewRenderer, TransitionType,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
@@ -14,12 +14,17 @@ use library::{
     cached_available_update, check_for_updates_now, dismiss_update_tag,
     ensure_starter_wallpapers, needs_daily_update_check, save_custom_packs, validate_release_url,
     AvailableUpdate, DetailPreset, LibraryItem, LibraryManager, ManualOverrides, MediaType,
+    PlaylistOrder, PlaylistSource, SymbolStyleDetailExt,
 };
 
-use crate::apply::apply_wallpaper;
 use crate::community_ui::{
     draw_community_inspector, draw_community_panel, open_github_url_safely, CommunityEvent,
     CommunityGridAction, CommunityInspectorAction, CommunityState, DownloadGoal,
+};
+use crate::tray::{StudioTray, TrayAction};
+use crate::workers::{
+    ApplyJob, ApplyOutcome, BackgroundApplyWorker, BackgroundSystemWorker, BackgroundThumbWorker,
+    ThumbJob,
 };
 use crate::APP_ICON_PNG;
 
@@ -41,6 +46,11 @@ pub(crate) const ACCENT_CYAN_TINT: Color32 = Color32::from_rgb(17, 36, 51);
 pub(crate) const ACCENT_CYAN_TEXT: Color32 = Color32::from_rgb(125, 211, 252);
 pub(crate) const DANGER_RED: Color32 = Color32::from_rgb(239, 68, 68);
 pub(crate) const DANGER_RED_BG: Color32 = Color32::from_rgb(38, 18, 21);
+
+pub(crate) const UI_PILL_GAP: f32 = 6.0;
+pub(crate) const UI_PILL_H: f32 = 28.0;
+pub(crate) const UI_CARD_GAP: f32 = 14.0;
+pub(crate) const UI_CARD_RADIUS: u8 = 10;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum MediaFilter {
@@ -64,6 +74,11 @@ struct PreviewPlayback {
     tex: egui::TextureHandle,
 }
 
+struct StaticInspectorPreview {
+    key: String,
+    tex: egui::TextureHandle,
+}
+
 struct ToastState {
     message: String,
     is_error: bool,
@@ -82,23 +97,32 @@ pub struct StudioApp {
     filter: MediaFilter,
     search: String,
     show_original_preview: bool,
+    preview_zoom_1x: bool,
+    custom_lock_ratio: bool,
     status_message: Option<(String, bool)>,
     textures: HashMap<PathBuf, CachedTexture>,
     logo_tex: Option<egui::TextureHandle>,
     thumb_epoch: u64,
     preview_renderer: Option<TransitionPreviewRenderer>,
     preview_playback: Option<PreviewPlayback>,
+    inspector_preview: Option<StaticInspectorPreview>,
     last_selected_source: Option<(PathBuf, ColorMode)>,
     apply_pulse_started: Option<Instant>,
     toast: Option<ToastState>,
     random_seed: u64,
     community: CommunityState,
-    power_state: PowerState,
-    last_power_poll: Instant,
     available_update: Option<AvailableUpdate>,
     checking_updates: bool,
     update_tx: mpsc::Sender<UpdateCheckOutcome>,
     update_rx: mpsc::Receiver<UpdateCheckOutcome>,
+    tray: Option<StudioTray>,
+    tray_rx: mpsc::Receiver<TrayAction>,
+    last_tray_state: Option<(bool, PerformanceMode)>,
+    force_quit: bool,
+    hidden_to_tray: bool,
+    system_worker: BackgroundSystemWorker,
+    thumb_worker: BackgroundThumbWorker,
+    apply_worker: BackgroundApplyWorker,
 }
 
 impl StudioApp {
@@ -111,10 +135,28 @@ impl StudioApp {
             log::warn!("failed to seed starter wallpapers: {err}");
         }
         let community = CommunityState::new(&library);
-        let power_state = detect_power_state();
         let current_ver = env!("CARGO_PKG_VERSION");
         let available_update = cached_available_update(library.state_dir(), current_ver);
         let (update_tx, update_rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::channel();
+        let tray = StudioTray::try_init(
+            &cc.egui_ctx,
+            tray_tx,
+            library.store.manual_paused,
+            library.store.performance_mode,
+        );
+        let last_tray_state = tray
+            .as_ref()
+            .map(|_| (library.store.manual_paused, library.store.performance_mode));
+        let system_worker = BackgroundSystemWorker::start(&cc.egui_ctx, &library.store);
+        let thumb_worker = BackgroundThumbWorker::start(&cc.egui_ctx);
+        let apply_worker = BackgroundApplyWorker::start(
+            &cc.egui_ctx,
+            library.data_dir().to_path_buf(),
+            library.state_dir().to_path_buf(),
+            library.shader_path().to_path_buf(),
+        );
+
         let active_id = library.load_active_state().map(|s| s.item_id);
         let selected_id = active_id
             .clone()
@@ -135,23 +177,32 @@ impl StudioApp {
             filter: MediaFilter::All,
             search: String::new(),
             show_original_preview: false,
+            preview_zoom_1x: false,
+            custom_lock_ratio: true,
             status_message: None,
             textures: HashMap::new(),
             logo_tex,
             thumb_epoch: 1,
             preview_renderer: None,
             preview_playback: None,
+            inspector_preview: None,
             last_selected_source,
             apply_pulse_started: None,
             toast: None,
             random_seed: 1,
             community,
-            power_state,
-            last_power_poll: Instant::now(),
             available_update,
             checking_updates: false,
             update_tx,
             update_rx,
+            tray,
+            tray_rx,
+            last_tray_state,
+            force_quit: false,
+            hidden_to_tray: false,
+            system_worker,
+            thumb_worker,
+            apply_worker,
         };
 
         if app.library.store.check_for_updates
@@ -161,6 +212,97 @@ impl StudioApp {
         }
 
         Ok(app)
+    }
+
+    fn sync_tray_if_changed(&mut self) {
+        let desired = (
+            self.library.store.manual_paused,
+            self.library.store.performance_mode,
+        );
+        if self.last_tray_state != Some(desired) {
+            if let Some(tray) = &self.tray {
+                tray.sync_state(desired.0, desired.1);
+            }
+            self.last_tray_state = Some(desired);
+        }
+    }
+
+    fn ensure_instant_inspector_preview(
+        &mut self,
+        ctx: &egui::Context,
+        item: &LibraryItem,
+    ) -> Option<egui::TextureId> {
+        let ov_key = item
+            .manual_overrides
+            .as_ref()
+            .map(|o| format!("{:?}", o))
+            .unwrap_or_default();
+        let cache_key = format!(
+            "{}:{:?}:{:?}:{:?}:{:?}:{}:{}",
+            item.id,
+            item.style,
+            item.symbol_style,
+            item.detail,
+            item.custom_cell_size,
+            ov_key,
+            self.preview_zoom_1x
+        );
+        if let Some(cached) = &self.inspector_preview {
+            if cached.key == cache_key {
+                return Some(cached.tex.id());
+            }
+        }
+
+        let cfg = item.effective_render_config(self.library.shader_path().to_path_buf());
+
+        if self.preview_renderer.is_none() {
+            match TransitionPreviewRenderer::new(640, 360, cfg.clone()) {
+                Ok(r) => self.preview_renderer = Some(r),
+                Err(err) => {
+                    log::warn!("offscreen preview renderer unavailable: {err}");
+                    return None;
+                }
+            }
+        }
+        let renderer = self.preview_renderer.as_mut()?;
+        let src_frame = if self.preview_zoom_1x {
+            let src_path = item
+                .thumb_poster_path
+                .as_ref()
+                .filter(|p| p.is_file())
+                .unwrap_or(&item.thumb_orig_path);
+            load_center_crop_or_obsidian(src_path, 640, 360)
+        } else {
+            load_rgba_or_obsidian(&item.thumb_orig_path)
+        };
+
+        renderer
+            .prepare(None, None, &src_frame, cfg, TransitionType::None, 1.0)
+            .ok()?;
+        let rendered = renderer.render_frame(TransitionType::None, 1.0).ok()?;
+        renderer.finish_transition();
+
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+            [rendered.width as usize, rendered.height as usize],
+            rendered.data.as_slice(),
+        );
+        let tex = match self.inspector_preview.take() {
+            Some(mut prev) => {
+                prev.tex.set(color_img, egui::TextureOptions::NEAREST);
+                prev.tex
+            }
+            None => ctx.load_texture(
+                "inspector_static_preview",
+                color_img,
+                egui::TextureOptions::NEAREST,
+            ),
+        };
+        let id = tex.id();
+        self.inspector_preview = Some(StaticInspectorPreview {
+            key: cache_key,
+            tex,
+        });
+        Some(id)
     }
 
     fn trigger_update_check(&mut self, manual: bool) {
@@ -440,20 +582,24 @@ impl StudioApp {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     let full_rect = ui.max_rect();
+                    let total_w = full_rect.width();
+                    let compact = total_w < 1060.0;
 
                     // Left zone: 28x28 animated glyph-matrix badge + "ASCII Wall" + subtle "Studio" pill.
                     let mut left_end_x = full_rect.left();
                     let top_ctx = ui.ctx().clone();
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = if compact { 6.0 } else { 8.0 };
                         self.draw_header_badge(ui, &top_ctx);
                         ui.label(
                             RichText::new("ASCII Wall")
                                 .strong()
-                                .size(15.5)
+                                .size(if compact { 14.5 } else { 15.5 })
                                 .color(TEXT_PRIMARY),
                         );
-                        draw_pill_badge(ui, "Studio", BG_CARD, BORDER_SUBTLE, TEXT_MUTED, false);
+                        if !compact {
+                            draw_pill_badge(ui, "Studio", BG_CARD, BORDER_SUBTLE, TEXT_MUTED, false);
+                        }
                         if let Some(upd) = self.available_update.clone() {
                             let upd_btn = egui::Button::new(
                                 RichText::new(format!("Update {} >", upd.tag))
@@ -498,21 +644,23 @@ impl StudioApp {
                         left_end_x = ui.min_rect().right();
                     });
 
-                    // Right zone: rounded search input + clear 'x' + primary "+ Add Media" button.
+                    // Right zone: responsive rounded search input + clear 'x' + primary "+ Add Media" button.
+                    let search_outer_w = ((total_w - 640.0) * 0.45).clamp(132.0, 210.0).floor();
+                    let add_w = if compact { 98.0 } else { 114.0 };
                     let mut right_start_x = full_rect.right();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.spacing_mut().item_spacing.x = if compact { 8.0 } else { 10.0 };
 
                         let add_btn = egui::Button::new(
                             RichText::new("+ Add Media")
                                 .strong()
-                                .size(13.0)
+                                .size(if compact { 12.5 } else { 13.0 })
                                 .color(CTA_TEXT),
                         )
                         .fill(CTA_FILL)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(8))
-                        .min_size(egui::vec2(114.0, 32.0));
+                        .min_size(egui::vec2(add_w, 32.0));
                         if ui
                             .add(add_btn)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -528,20 +676,19 @@ impl StudioApp {
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(10, 5))
                             .show(ui, |ui| {
-                                ui.set_width(210.0);
+                                ui.set_width(search_outer_w);
                                 ui.horizontal(|ui| {
                                     let search_empty = self.search.is_empty();
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.search)
                                             .frame(egui::Frame::NONE)
                                             .hint_text(
-                                                RichText::new("Search wallpapers…")
-                                                    .color(TEXT_MUTED),
+                                                RichText::new("Search…").color(TEXT_MUTED),
                                             )
                                             .desired_width(if search_empty {
-                                                184.0
+                                                (search_outer_w - 22.0).max(80.0)
                                             } else {
-                                                162.0
+                                                (search_outer_w - 44.0).max(60.0)
                                             }),
                                     );
                                     if !self.search.is_empty()
@@ -564,16 +711,17 @@ impl StudioApp {
                     });
 
                     // Center zone: segmented filter pill track centered cleanly in remaining space.
-                    let center_avail = (right_start_x - left_end_x - 24.0).max(0.0);
-                    if center_avail >= 240.0 {
-                        let half_w = (center_avail.min(396.0) * 0.5).max(120.0);
+                    let center_avail = (right_start_x - left_end_x - 16.0).max(0.0);
+                    if center_avail >= 180.0 {
+                        let track_w = center_avail.min(396.0);
+                        let half_w = track_w * 0.5;
                         let center_x = full_rect.center().x.clamp(
-                            left_end_x + 12.0 + half_w,
-                            (right_start_x - 12.0 - half_w).max(left_end_x + 12.0 + half_w),
+                            left_end_x + 8.0 + half_w,
+                            (right_start_x - 8.0 - half_w).max(left_end_x + 8.0 + half_w),
                         );
                         let center_rect = egui::Rect::from_center_size(
                             egui::pos2(center_x, full_rect.center().y),
-                            egui::vec2(center_avail.min(396.0), 34.0),
+                            egui::vec2(track_w, 34.0),
                         );
                         ui.scope_builder(egui::UiBuilder::new().max_rect(center_rect), |ui| {
                             ui.centered_and_justified(|ui| {
@@ -584,7 +732,11 @@ impl StudioApp {
                                     .inner_margin(Margin::same(3))
                                     .show(ui, |ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
-                                        ui.spacing_mut().button_padding = egui::vec2(10.0, 4.0);
+                                        ui.spacing_mut().button_padding = if center_avail < 320.0 {
+                                            egui::vec2(6.0, 4.0)
+                                        } else {
+                                            egui::vec2(10.0, 4.0)
+                                        };
                                         ui.horizontal(|ui| {
                                             for (filter, text) in [
                                                 (MediaFilter::All, format!("All {total_count}")),
@@ -604,7 +756,7 @@ impl StudioApp {
                                                 };
                                                 let btn = egui::Button::new(
                                                     RichText::new(text)
-                                                        .size(12.5)
+                                                        .size(if center_avail < 320.0 { 11.5 } else { 12.5 })
                                                         .color(text_col),
                                                 )
                                                 .fill(fill)
@@ -649,16 +801,20 @@ impl StudioApp {
 
         let mut needs_thumb_refresh = false;
         let mut metadata_changed = false;
+        let mut runtime_sync_needed = false;
         let mut trigger_replay = false;
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut gpu_backend_changed = false;
         let mut request_apply = false;
+        let mut request_next_wallpaper = false;
         let mut request_export = false;
         let mut request_remove = false;
+        let mut request_unpause_manual = false;
         let ctx = ui.ctx().clone();
 
         egui::Panel::right("inspector_panel")
             .exact_size(350.0)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(BG_PANEL)
@@ -666,6 +822,7 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0, BORDER_SUBTLE)),
             )
             .show(ui, |ui| {
+                ui.set_min_width(310.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -711,14 +868,10 @@ impl StudioApp {
 
                         ui.add_space(10.0);
 
-                        // Hero 16:9 Preview with live transition playback + floating Replay / ASCII pills.
-                        let preview_w = ui.available_width();
-                        let preview_h = (preview_w * 9.0 / 16.0).round();
-                        let preview_path = if self.show_original_preview {
-                            item.thumb_orig_path.clone()
-                        } else {
-                            item.thumb_ascii_path.clone()
-                        };
+                        // Hero 16:9 Preview with guaranteed minimum height + single-row overlay controls.
+                        let preview_w = ui.available_width().max(296.0);
+                        let preview_h = (preview_w * 9.0 / 16.0).round().max(168.0);
+                        let preview_path = item.thumb_orig_path.clone();
 
                         let (preview_rect, _) = ui.allocate_exact_size(
                             egui::vec2(preview_w, preview_h),
@@ -734,14 +887,17 @@ impl StudioApp {
                                 .as_ref()
                                 .filter(|pb| pb.target_id == item.id)
                                 .map(|pb| pb.tex.id())
+                                .or_else(|| self.ensure_instant_inspector_preview(&ctx, &item))
                         } else {
                             None
                         };
                         if let Some(tex_id) = live_tex_id.or_else(|| self.texture_for_path(&ctx, &preview_path)) {
                             let mut preview_ui =
                                 ui.new_child(egui::UiBuilder::new().max_rect(preview_rect));
-                            preview_ui.add(
-                                egui::Image::new((tex_id, egui::vec2(preview_w, preview_h)))
+                            preview_ui.add_sized(
+                                preview_rect.size(),
+                                egui::Image::new((tex_id, preview_rect.size()))
+                                    .fit_to_exact_size(preview_rect.size())
                                     .corner_radius(CornerRadius::same(10)),
                             );
                         }
@@ -752,27 +908,34 @@ impl StudioApp {
                             egui::StrokeKind::Inside,
                         );
 
-                        // Floating bottom-left Replay transition pill (when not showing Original).
+                        // Single clean non-wrapping bottom overlay row inside the 16:9 preview box.
+                        let overlay_row = egui::Rect::from_min_max(
+                            egui::pos2(preview_rect.min.x + 8.0, preview_rect.max.y - 32.0),
+                            egui::pos2(preview_rect.max.x - 8.0, preview_rect.max.y - 8.0),
+                        );
+                        let mut overlay_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(overlay_row)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        overlay_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        overlay_ui.spacing_mut().item_spacing.x = 6.0;
+                        overlay_ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+
                         if !self.show_original_preview && item.transition_type != TransitionType::None {
-                            let replay_size = egui::vec2(68.0, 24.0);
-                            let replay_rect = egui::Rect::from_min_size(
-                                egui::pos2(preview_rect.min.x + 8.0, preview_rect.max.y - replay_size.y - 8.0),
-                                replay_size,
-                            );
-                            let mut replay_ui =
-                                ui.new_child(egui::UiBuilder::new().max_rect(replay_rect));
                             let replay_btn = egui::Button::new(
-                                RichText::new("↻ Replay")
+                                RichText::new("Replay")
                                     .monospace()
                                     .size(11.0)
                                     .color(ACCENT_CYAN_TEXT),
                             )
-                            .fill(Color32::from_rgba_unmultiplied(9, 9, 11, 210))
+                            .fill(Color32::from_rgba_unmultiplied(9, 9, 11, 215))
                             .stroke(Stroke::new(1.0, BORDER_HOVER))
                             .corner_radius(CornerRadius::same(6))
-                            .min_size(replay_size);
-                            if replay_ui
+                            .min_size(egui::vec2(0.0, 24.0));
+                            if overlay_ui
                                 .add(replay_btn)
+                                .on_hover_text("Replay transition preview")
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -780,174 +943,360 @@ impl StudioApp {
                             }
                         }
 
-                        // Floating bottom-right Original / ASCII pill over the hero preview.
-                        let toggle_label = if self.show_original_preview {
-                            "Original"
-                        } else {
-                            "ASCII"
-                        };
-                        let pill_size = egui::vec2(72.0, 24.0);
-                        let pill_rect = egui::Rect::from_min_size(
-                            preview_rect.max - pill_size - egui::vec2(8.0, 8.0),
-                            pill_size,
-                        );
-                        let mut pill_ui =
-                            ui.new_child(egui::UiBuilder::new().max_rect(pill_rect));
-                        let pill_fill = if self.show_original_preview {
-                            ACCENT_CYAN_TINT
-                        } else {
-                            Color32::from_rgba_unmultiplied(9, 9, 11, 210)
-                        };
-                        let pill_stroke = if self.show_original_preview {
-                            ACCENT_CYAN
-                        } else {
-                            BORDER_HOVER
-                        };
-                        let pill_btn = egui::Button::new(
-                            RichText::new(toggle_label)
-                                .monospace()
-                                .size(11.0)
-                                .color(if self.show_original_preview {
-                                    ACCENT_CYAN_TEXT
+                        overlay_ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+
+                                let toggle_label = if self.show_original_preview {
+                                    "Original"
                                 } else {
-                                    TEXT_PRIMARY
-                                }),
-                        )
-                        .fill(pill_fill)
-                        .stroke(Stroke::new(1.0, pill_stroke))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(pill_size);
-                        if pill_ui
-                            .add(pill_btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.show_original_preview = !self.show_original_preview;
-                        }
-
-                        ui.add_space(16.0);
-                        draw_section_heading(ui, "STYLE");
-                        ui.add_space(6.0);
-
-                        // Uniform 3 + 2 grid for the 5 Style presets.
-                        let gap = 8.0;
-                        let row1_w = ((ui.available_width() - gap * 2.0) / 3.0).floor();
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for preset in [
-                                StylePreset::Truecolor,
-                                StylePreset::Matrix,
-                                StylePreset::Amber,
-                            ] {
-                                if draw_choice_pill(
-                                    ui,
-                                    preset.label(),
-                                    item.style == preset,
-                                    egui::vec2(row1_w, 30.0),
-                                ) && item.style != preset
+                                    "ASCII"
+                                };
+                                let pill_btn = egui::Button::new(
+                                    RichText::new(toggle_label)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(if self.show_original_preview {
+                                            ACCENT_CYAN_TEXT
+                                        } else {
+                                            TEXT_PRIMARY
+                                        }),
+                                )
+                                .fill(if self.show_original_preview {
+                                    ACCENT_CYAN_TINT
+                                } else {
+                                    Color32::from_rgba_unmultiplied(9, 9, 11, 215)
+                                })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if self.show_original_preview {
+                                        ACCENT_CYAN
+                                    } else {
+                                        BORDER_HOVER
+                                    },
+                                ))
+                                .corner_radius(CornerRadius::same(6))
+                                .min_size(egui::vec2(0.0, 24.0));
+                                if ui
+                                    .add(pill_btn)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
                                 {
-                                    item.style = preset;
-                                    item.manual_overrides = None;
-                                    needs_thumb_refresh = true;
+                                    self.show_original_preview = !self.show_original_preview;
                                 }
-                            }
-                        });
-                        ui.add_space(gap);
-                        let row2_w = ((ui.available_width() - gap) / 2.0).floor();
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for preset in [StylePreset::Mono, StylePreset::RetroCrt] {
-                                if draw_choice_pill(
-                                    ui,
-                                    preset.label(),
-                                    item.style == preset,
-                                    egui::vec2(row2_w, 30.0),
-                                ) && item.style != preset
-                                {
-                                    item.style = preset;
-                                    item.manual_overrides = None;
-                                    needs_thumb_refresh = true;
+
+                                if !self.show_original_preview {
+                                    let zoom_btn = egui::Button::new(
+                                        RichText::new(if self.preview_zoom_1x {
+                                            "1:1"
+                                        } else {
+                                            "Full"
+                                        })
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(if self.preview_zoom_1x {
+                                            ACCENT_CYAN_TEXT
+                                        } else {
+                                            TEXT_PRIMARY
+                                        }),
+                                    )
+                                    .fill(if self.preview_zoom_1x {
+                                        ACCENT_CYAN_TINT
+                                    } else {
+                                        Color32::from_rgba_unmultiplied(9, 9, 11, 215)
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if self.preview_zoom_1x {
+                                            ACCENT_CYAN
+                                        } else {
+                                            BORDER_HOVER
+                                        },
+                                    ))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .min_size(egui::vec2(0.0, 24.0));
+                                    if ui
+                                        .add(zoom_btn)
+                                        .on_hover_text("Toggle 1:1 center glyph zoom vs full-frame preview")
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        self.preview_zoom_1x = !self.preview_zoom_1x;
+                                    }
                                 }
-                            }
-                        });
+                            },
+                        );
 
-                        ui.add_space(16.0);
-                        draw_section_heading(ui, "DETAIL");
-                        ui.add_space(6.0);
+                        let is_original_mode = item.symbol_style == SymbolStyle::Original;
+                        let avail_w = ui.available_width();
 
-                        // Clean 2x2 grid for Detail presets.
-                        let detail_w = ((ui.available_width() - gap) / 2.0).floor();
-                        for pair in DetailPreset::ALL.chunks(2) {
+                        ui.add_space(14.0);
+                        ui.add_enabled_ui(!is_original_mode, |ui| {
+                            draw_section_heading(ui, "STYLE");
+                            ui.add_space(6.0);
+
+                            // Balanced 3 + 2 columns aligned strictly to the exact panel width.
+                            let row1_ws = split_row_widths(avail_w, 3, UI_PILL_GAP);
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for &detail in pair {
-                                    let active =
-                                        item.custom_cell_size.is_none() && item.detail == detail;
+                                ui.spacing_mut().item_spacing.x = UI_PILL_GAP;
+                                for (preset, w) in [
+                                    StylePreset::Truecolor,
+                                    StylePreset::Matrix,
+                                    StylePreset::Amber,
+                                ]
+                                .into_iter()
+                                .zip(row1_ws)
+                                {
                                     if draw_choice_pill(
                                         ui,
-                                        detail.label(),
-                                        active,
-                                        egui::vec2(detail_w, 30.0),
-                                    ) && !active
+                                        preset.label(),
+                                        item.style == preset,
+                                        egui::vec2(w, UI_PILL_H),
+                                    ) && item.style != preset
                                     {
-                                        item.detail = detail;
-                                        item.custom_cell_size = None;
+                                        item.style = preset;
+                                        item.manual_overrides = None;
                                         needs_thumb_refresh = true;
                                     }
                                 }
                             });
-                            ui.add_space(gap);
-                        }
-
-                        ui.add_space(8.0);
-                        draw_section_heading(ui, "TRANSITION");
-                        ui.add_space(6.0);
-
-                        let full_w = ui.available_width();
-                        egui::ComboBox::from_id_salt("transition_select")
-                            .width(full_w)
-                            .selected_text(
-                                RichText::new(item.transition_type.label())
-                                    .size(12.5)
-                                    .color(TEXT_PRIMARY),
-                            )
-                            .show_ui(ui, |ui| {
-                                for &tr in TransitionType::ALL {
-                                    let selected = item.transition_type == tr;
-                                    if ui
-                                        .selectable_label(selected, tr.label())
-                                        .clicked()
-                                        && !selected
+                            ui.add_space(UI_PILL_GAP);
+                            let row2_ws = split_row_widths(avail_w, 2, UI_PILL_GAP);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = UI_PILL_GAP;
+                                for (preset, w) in
+                                    [StylePreset::Mono, StylePreset::RetroCrt]
+                                        .into_iter()
+                                        .zip(row2_ws)
+                                {
+                                    if draw_choice_pill(
+                                        ui,
+                                        preset.label(),
+                                        item.style == preset,
+                                        egui::vec2(w, UI_PILL_H),
+                                    ) && item.style != preset
                                     {
-                                        item.transition_type = tr;
-                                        metadata_changed = true;
-                                        trigger_replay = true;
+                                        item.style = preset;
+                                        item.manual_overrides = None;
+                                        needs_thumb_refresh = true;
                                     }
                                 }
                             });
+                        });
 
-                        ui.add_space(gap);
-                        let dur_w = ((full_w - gap * 3.0) / 4.0).floor();
+                        ui.add_space(12.0);
+                        draw_section_heading(ui, "SYMBOL STYLE");
+                        ui.add_space(6.0);
+
+                        let sym_ws = split_row_widths(avail_w, 4, UI_PILL_GAP);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for (ms, label) in [
-                                (800u32, "0.8s"),
-                                (1100u32, "1.1s"),
-                                (1500u32, "1.5s"),
-                                (1800u32, "1.8s"),
-                            ] {
-                                let active = item.transition_duration_ms == ms;
-                                if draw_choice_pill(ui, label, active, egui::vec2(dur_w, 28.0))
-                                    && !active
+                            ui.spacing_mut().item_spacing.x = UI_PILL_GAP;
+                            for ((sym, short_lbl), w) in [
+                                (SymbolStyle::ClassicAscii, "Classic"),
+                                (SymbolStyle::BrailleDots, "Braille"),
+                                (SymbolStyle::PixelBlocks, "Blocks"),
+                                (SymbolStyle::Original, "Original"),
+                            ]
+                            .into_iter()
+                            .zip(sym_ws)
+                            {
+                                let active = item.symbol_style == sym;
+                                if draw_choice_pill_tipped(
+                                    ui,
+                                    short_lbl,
+                                    sym.label(),
+                                    active,
+                                    egui::vec2(w, UI_PILL_H),
+                                ) && !active
                                 {
-                                    item.transition_duration_ms = ms;
-                                    metadata_changed = true;
-                                    trigger_replay = true;
+                                    item.symbol_style = sym;
+                                    if !item.uses_custom_cell_size() && sym != SymbolStyle::Original
+                                    {
+                                        item.detail = sym.default_detail_preset();
+                                    }
+                                    needs_thumb_refresh = true;
                                 }
                             }
                         });
 
-                        ui.add_space(16.0);
+                        ui.add_space(12.0);
+                        ui.add_enabled_ui(!is_original_mode, |ui| {
+                            draw_section_heading(ui, "DETAIL");
+                            ui.add_space(6.0);
+
+                            let det_ws =
+                                split_row_widths(avail_w, DetailPreset::ALL.len(), UI_PILL_GAP);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = UI_PILL_GAP;
+                                for (detail, w) in DetailPreset::ALL.into_iter().zip(det_ws) {
+                                    let is_custom_pill = detail == DetailPreset::Custom;
+                                    let active = if is_custom_pill {
+                                        item.uses_custom_cell_size()
+                                    } else {
+                                        !item.uses_custom_cell_size() && item.detail == detail
+                                    };
+                                    let scaled = if is_custom_pill {
+                                        item.effective_cell_size().clamp_custom()
+                                    } else {
+                                        item.symbol_style.scale_cell_size(detail.cell_size())
+                                    };
+                                    let tip = if is_original_mode {
+                                        "Not used in Original mode".to_string()
+                                    } else {
+                                        format!("{} ({}×{} px)", detail.label(), scaled.width, scaled.height)
+                                    };
+                                    if draw_choice_pill_tipped(
+                                        ui,
+                                        detail.label(),
+                                        &tip,
+                                        active,
+                                        egui::vec2(w, UI_PILL_H),
+                                    ) && !active
+                                    {
+                                        if is_custom_pill {
+                                            let init_cs = item
+                                                .symbol_style
+                                                .scale_cell_size(item.detail.cell_size())
+                                                .clamp_custom();
+                                            item.detail = DetailPreset::Custom;
+                                            item.custom_cell_size = Some(init_cs);
+                                        } else {
+                                            item.detail = detail;
+                                            item.custom_cell_size = None;
+                                        }
+                                        needs_thumb_refresh = true;
+                                    }
+                                }
+                            });
+
+                            if item.uses_custom_cell_size() {
+                                ui.add_space(6.0);
+                                let current_cs = item.effective_cell_size().clamp_custom();
+                                let mut cw = current_cs.width;
+                                let mut ch = current_cs.height;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(RichText::new("W").small().color(TEXT_MUTED));
+                                    let w_changed = ui
+                                        .add(
+                                            egui::DragValue::new(&mut cw)
+                                                .range(2..=24)
+                                                .speed(0.15),
+                                        )
+                                        .changed();
+                                    ui.label(RichText::new("×").color(TEXT_MUTED));
+                                    ui.label(RichText::new("H").small().color(TEXT_MUTED));
+                                    let h_changed = ui
+                                        .add(
+                                            egui::DragValue::new(&mut ch)
+                                                .range(2..=32)
+                                                .speed(0.15),
+                                        )
+                                        .changed();
+                                    ui.checkbox(&mut self.custom_lock_ratio, "Lock ratio");
+
+                                    if w_changed || h_changed {
+                                        cw = cw.clamp(2, 24);
+                                        ch = ch.clamp(2, 32);
+                                        if self.custom_lock_ratio {
+                                            let square =
+                                                item.symbol_style == SymbolStyle::PixelBlocks;
+                                            if w_changed && !h_changed {
+                                                ch = if square { cw } else { cw * 2 }.clamp(2, 32);
+                                            } else if h_changed && !w_changed {
+                                                cw = if square {
+                                                    ch
+                                                } else {
+                                                    ch.div_ceil(2)
+                                                }
+                                                .clamp(2, 24);
+                                            }
+                                        }
+                                        item.detail = DetailPreset::Custom;
+                                        item.custom_cell_size = Some(
+                                            CellSize {
+                                                width: cw,
+                                                height: ch,
+                                            }
+                                            .clamp_custom(),
+                                        );
+                                        needs_thumb_refresh = true;
+                                    }
+                                });
+                            }
+                        });
+
+                        ui.add_space(14.0);
+
+                        if item.media_type == MediaType::Video {
+                            let power_state = self.system_worker.shared.power_state();
+                            let battery_eco = self.library.store.auto_eco_on_battery
+                                && power_state.is_eco_trigger();
+                            let mode_eco = self.library.store.performance_mode == PerformanceMode::Eco;
+                            if self.library.store.manual_paused || mode_eco || battery_eco {
+                                let (pause_msg, action_lbl, is_manual) =
+                                    if self.library.store.manual_paused {
+                                        ("Video paused (Manual Pause)", "Resume", true)
+                                    } else if battery_eco {
+                                        ("Video paused (Battery Eco)", "Disable Auto-Eco", false)
+                                    } else {
+                                        ("Video paused (Eco Mode)", "Switch to Balanced", false)
+                                    };
+                                egui::Frame::new()
+                                    .fill(ACCENT_CYAN_TINT)
+                                    .stroke(Stroke::new(1.0, ACCENT_CYAN))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(pause_msg)
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(ACCENT_CYAN_TEXT),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let fix_btn = egui::Button::new(
+                                                        RichText::new(action_lbl)
+                                                            .size(11.0)
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .fill(BG_CARD)
+                                                    .stroke(Stroke::new(1.0, BORDER_HOVER))
+                                                    .corner_radius(CornerRadius::same(5));
+                                                    if ui
+                                                        .add(fix_btn)
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .clicked()
+                                                    {
+                                                        if is_manual {
+                                                            request_unpause_manual = true;
+                                                        } else if battery_eco {
+                                                            self.library.store.auto_eco_on_battery = false;
+                                                            if mode_eco {
+                                                                self.library.store.performance_mode = PerformanceMode::Balanced;
+                                                            }
+                                                            metadata_changed = true;
+                                                            runtime_sync_needed = true;
+                                                        } else {
+                                                            self.library.store.performance_mode = PerformanceMode::Balanced;
+                                                            metadata_changed = true;
+                                                            runtime_sync_needed = true;
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(8.0);
+                            }
+                        }
 
                         // Primary CTA: full-width 40px "Apply Wallpaper" with crisp state feedback.
                         let just_applied = self
@@ -978,16 +1327,16 @@ impl StudioApp {
                         }
 
                         ui.add_space(8.0);
-                        let sec_w = ((ui.available_width() - gap) / 2.0).floor();
+                        let sec_ws = split_row_widths(avail_w, 2, UI_PILL_GAP);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
+                            ui.spacing_mut().item_spacing.x = UI_PILL_GAP;
                             let export_btn = egui::Button::new(
                                 RichText::new("Export PNG").size(13.0).color(TEXT_PRIMARY),
                             )
                             .fill(BG_CARD)
                             .stroke(Stroke::new(1.0, BORDER_SUBTLE))
                             .corner_radius(CornerRadius::same(8))
-                            .min_size(egui::vec2(sec_w, 34.0));
+                            .min_size(egui::vec2(sec_ws[0], 34.0));
                             if ui
                                 .add(export_btn)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -999,7 +1348,7 @@ impl StudioApp {
                             // Subtle Remove ghost button that turns muted crimson only on hover.
                             let remove_id = ui.make_persistent_id("remove_btn");
                             let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(sec_w, 34.0),
+                                egui::vec2(sec_ws[1], 34.0),
                                 egui::Sense::click(),
                             );
                             let hovered = resp.hovered();
@@ -1047,41 +1396,191 @@ impl StudioApp {
                                 });
                         }
 
-                        ui.add_space(14.0);
+                        ui.add_space(12.0);
                         egui::CollapsingHeader::new(
-                            RichText::new("Advanced (Auto)")
+                            RichText::new(format!("Transition · {}", item.transition_type.label()))
                                 .size(13.0)
                                 .color(TEXT_MUTED),
                         )
+                        .id_salt("transition_section")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.add_space(4.0);
+                            let full_w = ui.available_width();
+                            egui::ComboBox::from_id_salt("transition_select")
+                                .width(full_w)
+                                .selected_text(
+                                    RichText::new(item.transition_type.label())
+                                        .size(12.5)
+                                        .color(TEXT_PRIMARY),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for &tr in TransitionType::ALL {
+                                        let selected = item.transition_type == tr;
+                                        if ui
+                                            .selectable_label(selected, tr.label())
+                                            .clicked()
+                                            && !selected
+                                        {
+                                            item.transition_type = tr;
+                                            metadata_changed = true;
+                                            trigger_replay = true;
+                                        }
+                                    }
+                                });
+
+                            ui.add_space(6.0);
+                            let dur_w = ((full_w - 18.0) / 4.0).floor();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (ms, label) in [
+                                    (800u32, "0.8s"),
+                                    (1100u32, "1.1s"),
+                                    (1500u32, "1.5s"),
+                                    (1800u32, "1.8s"),
+                                ] {
+                                    let active = item.transition_duration_ms == ms;
+                                    if draw_choice_pill(ui, label, active, egui::vec2(dur_w, 26.0))
+                                        && !active
+                                    {
+                                        item.transition_duration_ms = ms;
+                                        metadata_changed = true;
+                                        trigger_replay = true;
+                                    }
+                                }
+                            });
+                        });
+
+                        ui.add_space(8.0);
+                        let playlist_heading = if self.library.store.playlist.enabled {
+                            "Playlist (Auto-Cycle · ON)"
+                        } else {
+                            "Playlist (Auto-Cycle)"
+                        };
+                        egui::CollapsingHeader::new(
+                            RichText::new(playlist_heading)
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        )
+                        .id_salt("playlist_section")
                         .default_open(false)
                         .show(ui, |ui| {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                let current_cs = item.effective_cell_size();
-                                let mut cw = current_cs.width;
-                                let mut ch = current_cs.height;
-                                ui.label(
-                                    RichText::new("Custom Cell W×H:")
-                                        .small()
-                                        .color(TEXT_MUTED),
+                                if ui
+                                    .checkbox(
+                                        &mut self.library.store.playlist.enabled,
+                                        "Auto-Cycle wallpapers",
+                                    )
+                                    .changed()
+                                {
+                                    self.system_worker.shared.reset_playlist_timer();
+                                    self.system_worker
+                                        .shared
+                                        .sync_from_store(&self.library.store);
+                                    metadata_changed = true;
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let next_btn = egui::Button::new(
+                                            RichText::new("Next Wallpaper")
+                                                .size(12.0)
+                                                .color(ACCENT_CYAN_TEXT),
+                                        )
+                                        .fill(ACCENT_CYAN_TINT)
+                                        .stroke(Stroke::new(1.0, ACCENT_CYAN))
+                                        .corner_radius(CornerRadius::same(6));
+                                        if ui
+                                            .add(next_btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            request_next_wallpaper = true;
+                                        }
+                                    },
                                 );
-                                let w_changed = ui
-                                    .add(egui::DragValue::new(&mut cw).range(3..=32).speed(0.2))
-                                    .changed();
-                                ui.label(RichText::new("×").color(TEXT_MUTED));
-                                let h_changed = ui
-                                    .add(egui::DragValue::new(&mut ch).range(6..=64).speed(0.2))
-                                    .changed();
-                                if w_changed || h_changed {
-                                    item.custom_cell_size = Some(CellSize {
-                                        width: cw.clamp(3, 32),
-                                        height: ch.clamp(6, 64),
-                                    });
-                                    needs_thumb_refresh = true;
+                            });
+
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Source").small().color(TEXT_MUTED));
+                            ui.add_space(3.0);
+                            let src_w = ((ui.available_width() - 12.0) / 3.0).floor();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for src in PlaylistSource::ALL {
+                                    let active = self.library.store.playlist.source == src;
+                                    if draw_choice_pill(
+                                        ui,
+                                        src.label(),
+                                        active,
+                                        egui::vec2(src_w, 26.0),
+                                    ) && !active
+                                    {
+                                        self.library.store.playlist.source = src;
+                                        metadata_changed = true;
+                                    }
                                 }
                             });
 
                             ui.add_space(6.0);
+                            ui.label(RichText::new("Interval").small().color(TEXT_MUTED));
+                            ui.add_space(3.0);
+                            let int_w = ((ui.available_width() - 18.0) / 4.0).floor();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (secs, lbl) in [
+                                    (300u32, "5m"),
+                                    (900u32, "15m"),
+                                    (1800u32, "30m"),
+                                    (3600u32, "1h"),
+                                ] {
+                                    let active = self.library.store.playlist.interval_secs == secs;
+                                    if draw_choice_pill(ui, lbl, active, egui::vec2(int_w, 26.0))
+                                        && !active
+                                    {
+                                        self.library.store.playlist.interval_secs = secs;
+                                        self.system_worker.shared.reset_playlist_timer();
+                                        self.system_worker
+                                            .shared
+                                            .sync_from_store(&self.library.store);
+                                        metadata_changed = true;
+                                    }
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Order").small().color(TEXT_MUTED));
+                            ui.add_space(3.0);
+                            let ord_w = ((ui.available_width() - 6.0) / 2.0).floor();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for ord in PlaylistOrder::ALL {
+                                    let active = self.library.store.playlist.order == ord;
+                                    if draw_choice_pill(
+                                        ui,
+                                        ord.label(),
+                                        active,
+                                        egui::vec2(ord_w, 26.0),
+                                    ) && !active
+                                    {
+                                        self.library.store.playlist.order = ord;
+                                        metadata_changed = true;
+                                    }
+                                }
+                            });
+                        });
+
+                        ui.add_space(8.0);
+                        egui::CollapsingHeader::new(
+                            RichText::new("Settings & Advanced")
+                                .size(13.0)
+                                .color(TEXT_MUTED),
+                        )
+                        .id_salt("settings_advanced_section")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.add_space(4.0);
                             let effective = item
                                 .effective_render_config(self.library.shader_path().to_path_buf());
                             let mut contrast = effective.contrast;
@@ -1140,9 +1639,7 @@ impl StudioApp {
                             {
                                 item.manual_overrides = None;
                                 item.custom_cell_size = None;
-                                item.detail = DetailPreset::from_cell_size(
-                                    item.auto_params.recommended_cell_size,
-                                );
+                                item.detail = DetailPreset::default();
                                 needs_thumb_refresh = true;
                             }
 
@@ -1167,6 +1664,7 @@ impl StudioApp {
                                     {
                                         self.library.store.performance_mode = mode;
                                         metadata_changed = true;
+                                        runtime_sync_needed = true;
                                     }
                                 }
                             });
@@ -1208,6 +1706,7 @@ impl StudioApp {
                                 .changed()
                             {
                                 metadata_changed = true;
+                                runtime_sync_needed = true;
                             }
 
                             if ui
@@ -1218,16 +1717,18 @@ impl StudioApp {
                                 .changed()
                             {
                                 metadata_changed = true;
+                                runtime_sync_needed = true;
                             }
 
+                            let power_state = self.system_worker.shared.power_state();
                             let eco_active = self.library.store.performance_mode == PerformanceMode::Eco
                                 || (self.library.store.auto_eco_on_battery
-                                    && self.power_state.is_eco_trigger());
+                                    && power_state.is_eco_trigger());
                             if eco_active {
                                 ui.add_space(4.0);
-                                let reason = if self.power_state.on_battery {
+                                let reason = if power_state.on_battery {
                                     "ON BATTERY · ECO VIDEO FREEZE (0% GPU IDLE)"
-                                } else if self.power_state.battery_saver {
+                                } else if power_state.battery_saver {
                                     "POWER SAVER · ECO VIDEO FREEZE (0% GPU IDLE)"
                                 } else {
                                     "ECO MODE · VIDEO FREEZE (0% GPU IDLE)"
@@ -1271,6 +1772,22 @@ impl StudioApp {
                                 metadata_changed = true;
                             }
 
+                            let tray_avail = self.tray.is_some();
+                            let tray_label = if tray_avail {
+                                "Minimize to tray on close"
+                            } else {
+                                "Minimize to tray on close (no system tray detected)"
+                            };
+                            ui.add_enabled_ui(tray_avail, |ui| {
+                                if ui
+                                    .checkbox(&mut self.library.store.minimize_to_tray, tray_label)
+                                    .changed()
+                                {
+                                    metadata_changed = true;
+                                }
+                            });
+
+                            ui.add_space(6.0);
                             let check_btn = egui::Button::new(
                                 RichText::new(if self.checking_updates {
                                     "Checking for Updates…"
@@ -1312,6 +1829,7 @@ impl StudioApp {
                 self.set_status(err.to_string(), true);
             } else {
                 self.selected_id = self.library.store.items.first().map(|i| i.id.clone());
+                self.inspector_preview = None;
                 self.set_status("Removed wallpaper from library", false);
             }
             return;
@@ -1328,15 +1846,39 @@ impl StudioApp {
         }
 
         if needs_thumb_refresh {
-            if let Err(err) = self.library.refresh_ascii_thumbnail(&selected_id) {
-                self.set_status(format!("Thumbnail refresh failed: {err}"), true);
-            } else {
-                self.thumb_epoch += 1;
-            }
+            self.inspector_preview = None;
+            let cfg = item.effective_render_config(self.library.shader_path().to_path_buf());
+            self.thumb_worker.submit(ThumbJob {
+                item_id: item.id.clone(),
+                thumb_orig_path: item.thumb_orig_path.clone(),
+                thumb_ascii_path: item.thumb_ascii_path.clone(),
+                config: cfg,
+            });
+            self.apply_worker.send(ApplyJob::SaveStore {
+                store: self.library.store.clone(),
+            });
         } else if gpu_backend_changed || metadata_changed {
-            if let Err(err) = self.library.save() {
-                self.set_status(format!("Failed to save settings: {err}"), true);
+            self.system_worker.shared.sync_from_store(&self.library.store);
+            if runtime_sync_needed {
+                self.sync_tray_if_changed();
+                self.apply_worker.send(ApplyJob::SyncRuntime {
+                    store: self.library.store.clone(),
+                });
+            } else {
+                self.apply_worker.send(ApplyJob::SaveStore {
+                    store: self.library.store.clone(),
+                });
             }
+        }
+
+        if request_unpause_manual {
+            self.library.store.manual_paused = false;
+            self.system_worker.shared.sync_from_store(&self.library.store);
+            self.sync_tray_if_changed();
+            self.apply_worker.send(ApplyJob::TogglePause {
+                store: self.library.store.clone(),
+                paused: false,
+            });
         }
 
         if trigger_replay {
@@ -1346,27 +1888,23 @@ impl StudioApp {
 
         if request_apply {
             self.apply_pulse_started = Some(Instant::now());
+            self.system_worker.shared.reset_playlist_timer();
             ctx.request_repaint();
-            match apply_wallpaper(&mut self.library, &selected_id) {
-                Ok(msg) => {
-                    self.active_id = Some(item.id.clone());
-                    self.set_status(msg, false);
-                }
-                Err(err) => {
-                    self.set_status(format!("Apply failed: {err}"), true);
-                }
-            }
+            self.apply_worker.send(ApplyJob::Apply {
+                store: self.library.store.clone(),
+                item_id: selected_id.clone(),
+            });
+        }
+
+        if request_next_wallpaper {
+            self.advance_playlist_wallpaper(&ctx);
         }
 
         if request_export {
-            match self.library.export_ascii_png(&selected_id, None) {
-                Ok(out) => {
-                    self.set_status(format!("Exported {}", out.display()), false);
-                }
-                Err(err) => {
-                    self.set_status(format!("Export failed: {err}"), true);
-                }
-            }
+            self.apply_worker.send(ApplyJob::ExportPng {
+                store: self.library.store.clone(),
+                item_id: selected_id,
+            });
         }
     }
 
@@ -1390,16 +1928,11 @@ impl StudioApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let avail_w = ui.available_width();
-                        let gap = 14.0;
-                        let cols = ((avail_w + gap) / 260.0).floor().clamp(2.0, 5.0) as usize;
-                        let card_w = ((avail_w - gap * (cols as f32 - 1.0)) / cols as f32)
-                            .floor()
-                            .max(140.0);
-                        let thumb_h = (card_w * 9.0 / 16.0).round();
+                        let (cols, card_w, thumb_h) = compute_grid_columns(avail_w);
 
                         for row in ids.chunks(cols) {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
+                                ui.spacing_mut().item_spacing.x = UI_CARD_GAP;
                                 for id in row {
                                     let Some(item) = self
                                         .library
@@ -1414,7 +1947,7 @@ impl StudioApp {
                                     self.draw_poster_card(ui, &ctx, &item, card_w, thumb_h);
                                 }
                             });
-                            ui.add_space(gap);
+                            ui.add_space(UI_CARD_GAP);
                         }
                     });
             });
@@ -1516,7 +2049,7 @@ impl StudioApp {
             card_rect.min + egui::vec2(4.0, 4.0),
             egui::vec2(card_w - 8.0, thumb_h - 4.0),
         );
-        let thumb_path = if self.show_original_preview {
+        let thumb_path = if self.show_original_preview || item.symbol_style == SymbolStyle::Original {
             &item.thumb_orig_path
         } else {
             &item.thumb_ascii_path
@@ -1575,15 +2108,18 @@ impl StudioApp {
                 )
                 .truncate(),
             );
-            let cs = item.effective_cell_size();
-            let detail_txt = if item.custom_cell_size.is_some() {
-                format!("Custom {}×{}", cs.width, cs.height)
+            let subtitle = if item.symbol_style == SymbolStyle::Original {
+                "Original · Full Res".to_string()
+            } else if item.uses_custom_cell_size() {
+                let exact = item.effective_cell_size().clamp_custom();
+                format!("{} · Custom {}×{}", item.style.label(), exact.width, exact.height)
             } else {
-                item.detail.label().replace('x', "×")
+                let scaled = item.symbol_style.scale_cell_size(item.detail.cell_size());
+                format!("{} · {} ({}×{})", item.style.label(), item.detail.label(), scaled.width, scaled.height)
             };
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{} · {}", item.style.label(), detail_txt))
+                    RichText::new(subtitle)
                         .size(11.5)
                         .color(TEXT_MUTED),
                 )
@@ -1821,15 +2357,11 @@ impl StudioApp {
 
                 if auto_apply {
                     self.apply_pulse_started = Some(Instant::now());
-                    match apply_wallpaper(&mut self.library, &item_id) {
-                        Ok(msg) => {
-                            self.active_id = Some(item_id);
-                            self.set_status(msg, false);
-                        }
-                        Err(err) => {
-                            self.set_status(format!("Apply failed: {err}"), true);
-                        }
-                    }
+                    self.system_worker.shared.reset_playlist_timer();
+                    self.apply_worker.send(ApplyJob::Apply {
+                        store: self.library.store.clone(),
+                        item_id,
+                    });
                 } else {
                     self.set_status(format!("Downloaded & imported {}", wallpaper.name), false);
                 }
@@ -1839,16 +2371,170 @@ impl StudioApp {
             }
         }
     }
+
+    fn advance_playlist_wallpaper(&mut self, ctx: &egui::Context) {
+        self.random_seed = self.random_seed.wrapping_add(1);
+        self.system_worker.shared.reset_playlist_timer();
+        let current = self.active_id.clone().or_else(|| self.selected_id.clone());
+        self.apply_worker.send(ApplyJob::Next {
+            store: self.library.store.clone(),
+            current_id: current,
+            seed: self.random_seed,
+        });
+        ctx.request_repaint();
+    }
+
+    fn poll_worker_outcomes(&mut self, ctx: &egui::Context) {
+        while let Some(thumb_res) = self.thumb_worker.try_recv() {
+            if let Some(err) = thumb_res.error {
+                self.set_status(format!("Thumbnail refresh failed: {err}"), true);
+            } else {
+                self.thumb_epoch += 1;
+                ctx.request_repaint();
+            }
+        }
+
+        while let Some(outcome) = self.apply_worker.try_recv() {
+            match outcome {
+                ApplyOutcome::Applied {
+                    active_id,
+                    transition_nonce,
+                    poster_path,
+                    message,
+                    from_playlist,
+                } => {
+                    self.library.store.transition_nonce = transition_nonce;
+                    if let Some(poster) = poster_path {
+                        if let Some(slot) = self
+                            .library
+                            .store
+                            .items
+                            .iter_mut()
+                            .find(|i| i.id == active_id)
+                        {
+                            slot.thumb_poster_path = Some(poster);
+                        }
+                    }
+                    match message {
+                        Ok(msg) => {
+                            if !active_id.is_empty() {
+                                self.active_id = Some(active_id.clone());
+                                if from_playlist {
+                                    self.selected_id = Some(active_id);
+                                    self.inspector_preview = None;
+                                }
+                            }
+                            self.apply_pulse_started = Some(Instant::now());
+                            self.set_status(msg, false);
+                        }
+                        Err(err) => {
+                            if err.contains("no matching wallpapers") {
+                                self.set_status(
+                                    "Add at least 2 matching wallpapers to cycle",
+                                    false,
+                                );
+                            } else {
+                                self.set_status(format!("Apply failed: {err}"), true);
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                ApplyOutcome::Paused { paused, result } => {
+                    match result {
+                        Ok(()) => {
+                            self.library.store.manual_paused = paused;
+                            self.system_worker.shared.sync_from_store(&self.library.store);
+                            self.sync_tray_if_changed();
+                            self.set_status(
+                                if paused {
+                                    "Wallpaper paused"
+                                } else {
+                                    "Wallpaper resumed"
+                                },
+                                false,
+                            );
+                        }
+                        Err(err) => {
+                            self.set_status(format!("Pause toggle failed: {err}"), true);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                ApplyOutcome::Exported(res) => match res {
+                    Ok(out) => self.set_status(format!("Exported {}", out.display()), false),
+                    Err(err) => self.set_status(format!("Export failed: {err}"), true),
+                },
+                ApplyOutcome::Saved(Err(err)) => {
+                    self.set_status(format!("Failed to save settings: {err}"), true);
+                }
+                ApplyOutcome::Saved(Ok(())) => {}
+            }
+        }
+    }
+
+    fn handle_tray_events(&mut self, ctx: &egui::Context) {
+        let actions: Vec<TrayAction> = self.tray_rx.try_iter().collect();
+        for action in actions {
+            match action {
+                TrayAction::OpenStudio => {
+                    self.hidden_to_tray = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.request_repaint();
+                }
+                TrayAction::NextWallpaper => {
+                    self.advance_playlist_wallpaper(ctx);
+                }
+                TrayAction::TogglePause => {
+                    let next_paused = !self.library.store.manual_paused;
+                    self.library.store.manual_paused = next_paused;
+                    self.system_worker.shared.sync_from_store(&self.library.store);
+                    self.sync_tray_if_changed();
+                    self.apply_worker.send(ApplyJob::TogglePause {
+                        store: self.library.store.clone(),
+                        paused: next_paused,
+                    });
+                }
+                TrayAction::SetPowerMode(mode) => {
+                    self.library.store.performance_mode = mode;
+                    self.system_worker.shared.sync_from_store(&self.library.store);
+                    self.sync_tray_if_changed();
+                    self.apply_worker.send(ApplyJob::SyncRuntime {
+                        store: self.library.store.clone(),
+                    });
+                    self.set_status(format!("Power mode: {}", mode.label()), false);
+                }
+                TrayAction::Quit => {
+                    self.force_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.library.store.minimize_to_tray
+            && !self.force_quit
+            && self.tray.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden_to_tray = true;
+        }
+
+        self.handle_tray_events(&ctx);
+        self.poll_worker_outcomes(&ctx);
         self.step_preview_transition(&ctx);
 
-        if self.last_power_poll.elapsed() >= Duration::from_secs(4) {
-            self.last_power_poll = Instant::now();
-            self.power_state = detect_power_state();
+        if self.system_worker.shared.take_playlist_due() {
+            self.advance_playlist_wallpaper(&ctx);
         }
         self.poll_update_check(&ctx);
         if self.checking_updates {
@@ -1920,6 +2606,16 @@ impl eframe::App for StudioApp {
                         self.selected_id = Some(id);
                         self.filter = MediaFilter::All;
                     }
+                    CommunityInspectorAction::ApplyLocalItem(id) => {
+                        self.selected_id = Some(id.clone());
+                        self.apply_pulse_started = Some(Instant::now());
+                        self.system_worker.shared.reset_playlist_timer();
+                        ctx.request_repaint();
+                        self.apply_worker.send(ApplyJob::Apply {
+                            store: self.library.store.clone(),
+                            item_id: id,
+                        });
+                    }
                     CommunityInspectorAction::OpenGithubUrl(url) => {
                         if let Err(err) = open_github_url_safely(&url) {
                             self.set_status(err, true);
@@ -1932,6 +2628,7 @@ impl eframe::App for StudioApp {
                 CommunityGridAction::None => {}
                 CommunityGridAction::Select(w) => {
                     self.community.selected_wallpaper = Some(w);
+                    self.community.status_notice = None;
                 }
                 CommunityGridAction::Download { wallpaper, goal } => {
                     self.community.selected_wallpaper = Some(wallpaper.clone());
@@ -1949,6 +2646,16 @@ impl eframe::App for StudioApp {
                 CommunityGridAction::SelectLocal(id) => {
                     self.selected_id = Some(id);
                     self.filter = MediaFilter::All;
+                }
+                CommunityGridAction::ApplyLocal(id) => {
+                    self.selected_id = Some(id.clone());
+                    self.apply_pulse_started = Some(Instant::now());
+                    self.system_worker.shared.reset_playlist_timer();
+                    ctx.request_repaint();
+                    self.apply_worker.send(ApplyJob::Apply {
+                        store: self.library.store.clone(),
+                        item_id: id,
+                    });
                 }
                 CommunityGridAction::RefreshSelectedPack => {
                     if let Some(pack) = self.community.selected_pack().cloned() {
@@ -2094,6 +2801,16 @@ pub(crate) fn draw_choice_pill(
     active: bool,
     size: egui::Vec2,
 ) -> bool {
+    draw_choice_pill_tipped(ui, label, "", active, size)
+}
+
+pub(crate) fn draw_choice_pill_tipped(
+    ui: &mut egui::Ui,
+    label: &str,
+    tooltip: &str,
+    active: bool,
+    size: egui::Vec2,
+) -> bool {
     let (fill, border, fg) = if active {
         (ACCENT_CYAN_TINT, ACCENT_CYAN, ACCENT_CYAN_TEXT)
     } else {
@@ -2104,9 +2821,11 @@ pub(crate) fn draw_choice_pill(
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(8))
         .min_size(size);
-    ui.add(btn)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    let mut resp = ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !tooltip.is_empty() {
+        resp = resp.on_hover_text(tooltip);
+    }
+    resp.clicked()
 }
 
 pub(crate) fn paint_overlay_pill(
@@ -2133,6 +2852,53 @@ pub(crate) fn paint_overlay_pill(
     painter.galley(rect.min + egui::vec2(6.0, 3.0), galley, fg);
 }
 
+pub(crate) fn paint_overlay_pill_right(
+    painter: &egui::Painter,
+    max_x: f32,
+    min_y: f32,
+    text: &str,
+    fill: Color32,
+    border: Color32,
+    fg: Color32,
+) {
+    let font = egui::FontId::monospace(10.5);
+    let galley = painter.layout_no_wrap(text.to_string(), font, fg);
+    let total_w = galley.size().x + 12.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(max_x - total_w, min_y),
+        galley.size() + egui::vec2(12.0, 6.0),
+    );
+    painter.rect(
+        rect,
+        CornerRadius::same(6),
+        fill,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.min + egui::vec2(6.0, 3.0), galley, fg);
+}
+
+pub(crate) fn compute_grid_columns(avail_w: f32) -> (usize, f32, f32) {
+    let cols = ((avail_w + UI_CARD_GAP) / 254.0).floor().clamp(2.0, 5.0) as usize;
+    let card_w = ((avail_w - UI_CARD_GAP * (cols as f32 - 1.0)) / cols as f32)
+        .floor()
+        .max(150.0);
+    let thumb_h = (card_w * 9.0 / 16.0).round();
+    (cols, card_w, thumb_h)
+}
+
+pub(crate) fn split_row_widths(avail_w: f32, cols: usize, gap: f32) -> Vec<f32> {
+    if cols == 0 {
+        return Vec::new();
+    }
+    let usable = (avail_w - gap * (cols as f32 - 1.0)).max(cols as f32);
+    let base = (usable / cols as f32).floor();
+    let rem = (usable - base * cols as f32).round().max(0.0) as usize;
+    (0..cols)
+        .map(|idx| if idx < rem { base + 1.0 } else { base })
+        .collect()
+}
+
 pub(crate) fn clean_display_title(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     for suffix in [".1920x1080", ".3840x2160", ".2560x1440", ".1280x720", "_1920x1080"] {
@@ -2142,13 +2908,35 @@ pub(crate) fn clean_display_title(raw: &str) -> String {
             }
         }
     }
-    s.replace('_', " ")
+    s.replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn load_rgba_or_obsidian(path: &Path) -> RgbaFrame {
     if let Ok(img) = image::open(path) {
         let rgba = img.to_rgba8();
         if let Ok(frame) = RgbaFrame::new(rgba.width(), rgba.height(), rgba.into_raw()) {
+            return frame;
+        }
+    }
+    RgbaFrame::new(64, 64, [10, 10, 12, 255].repeat(64 * 64)).expect("fallback 64x64")
+}
+
+fn load_center_crop_or_obsidian(path: &Path, crop_w: u32, crop_h: u32) -> RgbaFrame {
+    if let Ok(img) = image::open(path) {
+        let rgba = img.to_rgba8();
+        let w = rgba.width();
+        let h = rgba.height();
+        if w >= crop_w && h >= crop_h {
+            let x = (w - crop_w) / 2;
+            let y = (h - crop_h) / 2;
+            let cropped = image::imageops::crop_imm(&rgba, x, y, crop_w, crop_h).to_image();
+            if let Ok(frame) = RgbaFrame::new(crop_w, crop_h, cropped.into_raw()) {
+                return frame;
+            }
+        } else if let Ok(frame) = RgbaFrame::new(w, h, rgba.into_raw()) {
             return frame;
         }
     }

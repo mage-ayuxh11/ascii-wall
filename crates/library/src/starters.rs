@@ -66,7 +66,7 @@ pub fn ensure_starter_wallpapers(mgr: &mut LibraryManager) -> Result<usize, Libr
         if let Some(item) = mgr.store.items.iter_mut().find(|i| i.id == item_id) {
             item.title = spec.title.to_string();
             item.style = spec.style;
-            item.detail = DetailPreset::Crisp;
+            item.detail = DetailPreset::default();
         }
         mgr.refresh_ascii_thumbnail(&item_id)?;
         imported_count += 1;
