@@ -300,4 +300,29 @@ Kirigami.FormLayout {
         Kirigami.FormData.label: "Charset:"
         Layout.preferredWidth: Kirigami.Units.gridUnit * 12
     }
+
+    Kirigami.Separator {
+        Kirigami.FormData.isSection: true
+    }
+
+    RowLayout {
+        Kirigami.FormData.label: ""
+        Layout.topMargin: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.mediumSpacing
+
+        QQC2.Label {
+            text: "Want a wallpaper library, Community Packs & auto-cycle?"
+            font.pointSize: 11
+            Layout.alignment: Qt.AlignVCenter
+        }
+
+        QQC2.Button {
+            text: "Get ASCII Wall Studio"
+            highlighted: true
+            icon.name: "download"
+            font.pointSize: 11
+            Layout.alignment: Qt.AlignVCenter
+            onClicked: Qt.openUrlExternally("https://github.com/mage-ayuxh11/ascii-wall#installation")
+        }
+    }
 }
